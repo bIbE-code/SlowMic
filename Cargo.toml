@@ -21,6 +21,8 @@ exclude = [
     "about.hbs",
     "cliff.toml",
     ".gitignore",
+    "src-tauri/",
+    "desktop-ui/",
 ]
 
 [dependencies]
@@ -106,3 +108,7 @@ strip = true
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+[workspace]
+members = [".", "src-tauri"]
+default-members = ["."]

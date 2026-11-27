@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QuicMic Desktop</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <h1 id="app-title">QuicMic</h1>
+        <p id="app-tagline" class="muted">Wireless LAN Microphone Server</p>
+      </div>
+      <span id="core-status" class="badge">Starting</span>
+    </header>
+
+    <section class="card">
+      <h2 id="connection-heading">Connection</h2>
+      <dl class="kv">
+        <dt id="label-url">URL</dt>
+        <dd id="val-url">—</dd>
+        <dt id="label-pin">Pairing PIN</dt>
+        <dd id="val-pin" class="mono">—</dd>
+        <dt id="label-client">Client</dt>
+        <dd id="val-client">—</dd>
+        <dt id="label-audio">Audio Device</dt>
+        <dd id="val-audio">—</dd>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2 id="config-heading">Persisted Configuration</h2>
+      <dl class="kv">
+        <dt id="label-port">Server Port</dt>
+        <dd id="val-port">—</dd>
+        <dt id="label-language">Language</dt>
+        <dd id="val-language">—</dd>
+        <dt id="label-transparency">Glass Transparency</dt>
+        <dd id="val-transparency">—</dd>
+        <dt id="label-device">Output Device</dt>
+        <dd id="val-device">—</dd>
+      </dl>
+    </section>
+
+    <p id="error-box" class="error hidden"></p>
+
+    <footer class="actions">
+      <button id="btn-refresh" type="button">Refresh</button>
+      <button id="btn-shutdown" type="button" class="danger">Stop Server</button>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

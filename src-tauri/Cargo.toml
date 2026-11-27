@@ -1,0 +1,24 @@
+[package]
+name = "quicmic-desktop"
+version = "0.2.5"
+edition = "2021"
+description = "Minimal Tauri 2 desktop shell for QuicMic"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Exclude the Tauri desktop shell from the existing CLI cargo-dist pipeline.
+[package.metadata.dist]
+dist = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+quicmic = { path = ".." }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+parking_lot = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
