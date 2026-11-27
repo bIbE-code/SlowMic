@@ -34,6 +34,8 @@ let micStream = null;
 let micSource = null;        // MediaStreamSource feeding the worklet (rebuilt on mic recovery).
 let workletNode = null;
 let sequenceNumber = 0;
+let isStarting = false;      // Guards against overlapping startStreaming() calls.
+let streamGeneration = 0;    // Monotonic session epoch; invalidates stale async work on stop/restart.
 let isStreaming = false;     // The user intends to stream (mic is active).
 let isMuted = false;
 let isReconnecting = false;  // A reconnect cycle is currently in progress.
@@ -71,7 +73,7 @@ let healthCheckTicks = 0;
 let ecoHealthTicks = 0;     // Eco Mode low-frequency liveness counter.
 let lastAudioOk = true;      // Last known audio-output-device health (from /api/stats).
 let lastAudioFrameAt = 0;    // Last worklet message — ground truth that the graph is alive.
-let audioFrameWaiter = null; // Resolver used to verify a recovery rung actually worked.
+const audioFrameWaiters = new Set(); // Independent waiters for the next worklet message.
 let audioRecovering = false; // Guards against overlapping recovery attempts.
 let interruptionNotified = false; // One server warn per interruption episode (no spam).
 let unhealthySince = 0;      // When the health check first saw trouble (grace period).
@@ -120,6 +122,18 @@ const lrValue = document.getElementById('lr-value');
 const lrReset = document.getElementById('lr-reset');
 
 // ── Generic Helpers ───────────────────────────────────────────────────
+
+const STREAM_CANCELLED = Symbol('stream-cancelled');
+
+function createStreamCancelledError() {
+    const err = new Error('Stream cancelled');
+    err[STREAM_CANCELLED] = true;
+    return err;
+}
+
+function isStreamCancelledError(err) {
+    return !!(err && err[STREAM_CANCELLED]);
+}
 
 function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -322,7 +336,9 @@ async function init() {
 async function onPageVisible() {
     // Screen Wake Locks are auto-released when the page is hidden; re-acquire.
     if (isPowerSaveActive && !wakeLock) acquireWakeLock();
-    if (!isStreaming) return;
+    if (!isStreaming || audioRecovering) return;
+
+    const visibleGen = streamGeneration;
 
     // While we were hidden the OS may have taken the microphone — and JS was frozen, so
     // no event could reach us OR the server. This is the first moment we can look, and
@@ -341,7 +357,14 @@ async function onPageVisible() {
     // Returning to the page is an explicit signal the user is done with whatever took
     // the mic, so this is the one place we reclaim it even from an OS-muted track.
     // 1500ms, because a muted worklet only heartbeats about once a second.
-    if (!flagsOk || !(await waitForAudioFrame(1500))) {
+    if (!flagsOk) {
+        await handleAudioInterruption('mic_interrupted');
+        return;
+    }
+
+    const gotFrame = await waitForAudioFrame(1500);
+    if (!isStreaming || audioRecovering || visibleGen !== streamGeneration) return;
+    if (!gotFrame) {
         await handleAudioInterruption('mic_interrupted');
         return;
     }
@@ -372,7 +395,7 @@ async function renewSessionToken() {
 
 function returnToPairing(reason, serverGone = false) {
     console.warn('[pairing] returning to pairing screen:', reason, serverGone ? '(server gone)' : '');
-    if (isStreaming) {
+    if (isStreaming || isStarting) {
         stopStreaming();
     }
     if (isPowerSaveActive) {
@@ -749,20 +772,26 @@ async function toggleMic() {
     }
     if (isStreaming) {
         stopStreaming();
-    } else {
+    } else if (!isStarting) {
         await startStreaming();
     }
 }
 
 async function startStreaming() {
+    if (isStarting || isStreaming) return;
+    isStarting = true;
+    const myGen = ++streamGeneration;
+
     try {
         // Renew the token first to clear any old/zombie session on the server.
         if (sessionToken) {
             const renewed = await renewToken();
+            if (myGen !== streamGeneration) return;
             if (!renewed) {
                 // Distinguish a gone server (lock + reload) from a merely stale
                 // session on a live server (re-pair in place).
                 const gone = !(await isServerAlive());
+                if (myGen !== streamGeneration) return;
                 returnToPairing(gone ? 'Server closed' : 'Session expired. Please pair again.', gone);
                 return;
             }
@@ -770,7 +799,8 @@ async function startStreaming() {
 
         // Build the whole capture graph. Extracted so the recovery ladder can rebuild
         // it from scratch when it turns out to be a zombie (see setupAudioGraph).
-        await setupAudioGraph();
+        await setupAudioGraph(myGen);
+        if (myGen !== streamGeneration) return;
 
         // Mark streaming intent BEFORE connecting so the close handler treats
         // any subsequent drop as a real disconnect (not initial-connect noise).
@@ -785,11 +815,14 @@ async function startStreaming() {
 
         // Establish transport connection.
         try {
-            await connectTransport();
+            await connectTransport(myGen);
         } catch (e) {
-            isStreaming = false;
+            if (myGen === streamGeneration) {
+                isStreaming = false;
+            }
             throw e;
         }
+        if (myGen !== streamGeneration) return;
 
         // Update UI
         micBtn.classList.add('active');
@@ -799,6 +832,9 @@ async function startStreaming() {
         setConnected(true);
 
     } catch (e) {
+        if (isStreamCancelledError(e) || myGen !== streamGeneration) {
+            return;
+        }
         console.error('[stream] failed to start streaming:', e);
 
         let errMsg = e.message;
@@ -815,16 +851,27 @@ async function startStreaming() {
             }
             showToast(errMsg || 'Connection failed');
         }
+    } finally {
+        if (myGen === streamGeneration) {
+            isStarting = false;
+        }
     }
 }
 
 function stopStreaming() {
+    // Advance the session generation first so any in-flight start, transport
+    // handshake, or audio recovery immediately treats itself as cancelled.
+    streamGeneration++;
     // Clearing the streaming intent makes every pending close handler a no-op,
     // so tearing the transport down here never triggers a reconnect.
+    isStarting = false;
     isStreaming = false;
+    isConnecting = false;
     isMuted = false;
     isReconnecting = false;
+    audioRecovering = false;
 
+    cancelAudioFrameWaiters();
     teardownTransport();
 
     // Stop audio
@@ -913,67 +960,100 @@ const MIC_CONSTRAINTS = {
  * identical to a freshly started one — including re-pushing gate/gain/mute into the new
  * worklet, which would otherwise come up at its defaults.
  */
-async function setupAudioGraph() {
-    micStream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
-
-    audioContext = new AudioContext({ latencyHint: 'interactive' });
-    // Diagnostic only. We deliberately do NOT recover from here: state changes fire in
-    // bursts (running -> suspended -> interrupted), and acting on each one spammed the
-    // server with duplicate warnings. `checkAudioHealth` is the single decision point.
-    audioContext.onstatechange = () =>
-        console.warn('[audio] AudioContext state ->', audioContext && audioContext.state);
+async function setupAudioGraph(expectedGen = streamGeneration) {
+    let localStream = null;
+    let localCtx = null;
+    let localSource = null;
+    let localWorklet = null;
+    let committed = false;
 
     try {
-        // No cache-buster needed: the server sends `Cache-Control: no-cache` + ETag, so
-        // the browser revalidates and picks up an edited worklet on the next start.
-        await audioContext.audioWorklet.addModule('worklet.js');
-    } catch (e) {
-        throw new Error('Audio processor failed to load. Check browser compatibility.');
-    }
+        localStream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+        if (expectedGen !== streamGeneration) throw createStreamCancelledError();
 
-    attachMicTrackHandlers();
-
-    micSource = audioContext.createMediaStreamSource(micStream);
-    workletNode = new AudioWorkletNode(audioContext, 'mic-processor');
-
-    workletNode.port.onmessage = (event) => {
-        // GROUND TRUTH that the graph is pumping: the worklet posts a level update even
-        // while the gate is closed, and a heartbeat even while muted. This timestamp is
-        // the only thing that can tell "silent" apart from "dead" — the state flags
-        // cannot, and trusting them is what produced "Reconnected!" over silence.
-        lastAudioFrameAt = Date.now();
-        if (audioFrameWaiter) {
-            const resolve = audioFrameWaiter;
-            audioFrameWaiter = null;
-            resolve(true);
+        localCtx = new AudioContext({ latencyHint: 'interactive' });
+        try {
+            // No cache-buster needed: the server sends `Cache-Control: no-cache` + ETag, so
+            // the browser revalidates and picks up an edited worklet on the next start.
+            await localCtx.audioWorklet.addModule('worklet.js');
+        } catch (e) {
+            throw new Error('Audio processor failed to load. Check browser compatibility.');
         }
-        if (isMuted) return; // Muted: nothing to send; meter stays at 0.
-        const d = event.data;
-        updateVu(d.level);
-        if (d.frame) {
-            micRing.classList.add('voice');
-            clearTimeout(voiceTimeout);
-            voiceTimeout = setTimeout(() => micRing.classList.remove('voice'), 200);
-            // The gained signal hit full scale and the worklet had to cut it: flash
-            // the ring red, held ~1s past the last clipped packet so the user can
-            // react (turn the gain down) rather than miss a 10ms blip.
-            if (d.clip) {
-                micRing.classList.add('clip');
-                clearTimeout(clipTimeout);
-                clipTimeout = setTimeout(() => micRing.classList.remove('clip'), 1000);
+        if (expectedGen !== streamGeneration) throw createStreamCancelledError();
+
+        localSource = localCtx.createMediaStreamSource(localStream);
+        localWorklet = new AudioWorkletNode(localCtx, 'mic-processor');
+
+        localWorklet.port.onmessage = (event) => {
+            // Ignore late messages from a worklet belonging to a previous graph.
+            if (workletNode !== localWorklet) return;
+            // GROUND TRUTH that the graph is pumping: the worklet posts a level update even
+            // while the gate is closed, and a heartbeat even while muted. This timestamp is
+            // the only thing that can tell "silent" apart from "dead" — the state flags
+            // cannot, and trusting them is what produced "Reconnected!" over silence.
+            lastAudioFrameAt = Date.now();
+            resolveAudioFrameWaiters();
+            if (isMuted) return; // Muted: nothing to send; meter stays at 0.
+            const d = event.data;
+            updateVu(d.level);
+            if (d.frame) {
+                micRing.classList.add('voice');
+                clearTimeout(voiceTimeout);
+                voiceTimeout = setTimeout(() => micRing.classList.remove('voice'), 200);
+                // The gained signal hit full scale and the worklet had to cut it: flash
+                // the ring red, held ~1s past the last clipped packet so the user can
+                // react (turn the gain down) rather than miss a 10ms blip.
+                if (d.clip) {
+                    micRing.classList.add('clip');
+                    clearTimeout(clipTimeout);
+                    clipTimeout = setTimeout(() => micRing.classList.remove('clip'), 1000);
+                }
+                sendAudioPacket(d.frame);
             }
-            sendAudioPacket(d.frame);
+        };
+
+        localSource.connect(localWorklet);
+        // Don't connect to destination — we don't want local playback.
+
+        // Commit all initialized resources atomically (no further awaits).
+        micStream = localStream;
+        audioContext = localCtx;
+        micSource = localSource;
+        workletNode = localWorklet;
+        committed = true;
+
+        // Diagnostic only. We deliberately do NOT recover from here: state changes fire in
+        // bursts (running -> suspended -> interrupted), and acting on each one spammed the
+        // server with duplicate warnings. `checkAudioHealth` is the single decision point.
+        audioContext.onstatechange = () =>
+            console.warn('[audio] AudioContext state ->', audioContext && audioContext.state);
+
+        attachMicTrackHandlers();
+
+        // A fresh worklet starts at its defaults, so re-push the live settings.
+        sendGateToWorklet();
+        sendGainToWorklet();
+        sendMuteToWorklet();
+
+        lastAudioFrameAt = Date.now();
+    } finally {
+        if (!committed) {
+            if (localSource) {
+                try { localSource.disconnect(); } catch (e) { /* ignore */ }
+            }
+            if (localWorklet) {
+                localWorklet.port.onmessage = null;
+                try { localWorklet.disconnect(); } catch (e) { /* ignore */ }
+            }
+            if (localCtx) {
+                localCtx.onstatechange = null;
+                localCtx.close().catch(() => { /* already closing */ });
+            }
+            if (localStream) {
+                localStream.getTracks().forEach((t) => t.stop());
+            }
         }
-    };
-
-    // A fresh worklet starts at its defaults, so re-push the live settings.
-    sendGateToWorklet();
-    sendGainToWorklet();
-    sendMuteToWorklet();
-
-    micSource.connect(workletNode);
-    // Don't connect to destination — we don't want local playback.
-    lastAudioFrameAt = Date.now();
+    }
 }
 
 /** Release every audio object. No UI changes — the caller decides what to show. */
@@ -1015,17 +1095,38 @@ function isAudioHealthy() {
         && !!audioContext && audioContext.state === 'running';
 }
 
+/** Resolve every pending audio-frame waiter after a real worklet message arrives. */
+function resolveAudioFrameWaiters() {
+    if (audioFrameWaiters.size === 0) return;
+    const waiters = [...audioFrameWaiters];
+    for (const finish of waiters) {
+        finish(true);
+    }
+}
+
+/** Cancel all pending audio-frame waiters on explicit stream stop. */
+function cancelAudioFrameWaiters() {
+    if (audioFrameWaiters.size === 0) return;
+    const waiters = [...audioFrameWaiters];
+    for (const finish of waiters) {
+        finish(false);
+    }
+}
+
 /** Resolves as soon as the worklet posts again — the only proof a recovery rung worked. */
 function waitForAudioFrame(timeoutMs = 800) {
     return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-            audioFrameWaiter = null;
-            resolve(false);
-        }, timeoutMs);
-        audioFrameWaiter = (ok) => {
+        let settled = false;
+        let timer = null;
+        const finish = (ok) => {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
+            audioFrameWaiters.delete(finish);
             resolve(ok);
         };
+        timer = setTimeout(() => finish(false), timeoutMs);
+        audioFrameWaiters.add(finish);
     });
 }
 
@@ -1035,8 +1136,9 @@ function waitForAudioFrame(timeoutMs = 800) {
  * never allowed to declare success, because that is precisely how a zombie graph
  * slipped through before.
  */
-async function recoverAudio() {
-    if (document.visibilityState !== 'visible') return false;
+async function recoverAudio(expectedGen = streamGeneration) {
+    const isValid = () => isStreaming && streamGeneration === expectedGen;
+    if (!isValid() || document.visibilityState !== 'visible') return false;
 
     // An unmuted worklet posts every ~50ms; a muted one only heartbeats about once a
     // second. Spending the muted budget on every rung is what made recovery take
@@ -1046,14 +1148,14 @@ async function recoverAudio() {
     // A rung only counts as verified when the worklet posts again AND the OS is really
     // giving us signal. Flow alone is not proof: a still-muted track happily pumps
     // silence through the graph, which would let a rung declare victory over no audio.
-    const verified = async () => (await waitForAudioFrame(verifyMs)) && isAudioHealthy();
+    const verified = async () => (await waitForAudioFrame(verifyMs)) && isValid() && isAudioHealthy();
 
     // Narrate each rung to the operator's terminal — but only once the interruption has
     // actually been announced. A recovery that lands before the warning fires stays a
     // single quiet line, instead of a burst of progress notes about a problem nobody saw.
     const rung = (label, reason) => {
         console.log(`[audio] ${label}`);
-        if (interruptionNotified) notifyServerState(reason);
+        if (interruptionNotified && isValid()) notifyServerState(reason);
     };
 
     const track = micStream && micStream.getAudioTracks()[0];
@@ -1065,33 +1167,46 @@ async function recoverAudio() {
     if (!trackDead && audioContext && audioContext.state !== 'running') {
         rung('recovery 1/3: resume context', 'recovery_resume');
         try { await audioContext.resume(); } catch (e) { /* may need a user gesture */ }
+        if (!isValid()) return false;
         if (await verified()) return true;
+        if (!isValid()) return false;
     }
 
     // 2. The track is dead or the OS still holds it: get a fresh one and re-wire it into
     //    the existing worklet.
+    if (!isValid()) return false;
     rung('recovery 2/3: re-acquire microphone', 'recovery_reacquire');
     try {
         if (micStream) micStream.getTracks().forEach((t) => t.stop());
-        micStream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+        const newStream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+        if (!isValid() || !audioContext || !workletNode) {
+            newStream.getTracks().forEach((t) => t.stop());
+            return false;
+        }
+        micStream = newStream;
         attachMicTrackHandlers();
         if (micSource) micSource.disconnect();
         micSource = audioContext.createMediaStreamSource(micStream);
         micSource.connect(workletNode);
         if (await verified()) return true;
+        if (!isValid()) return false;
     } catch (e) {
+        if (!isValid()) return false;
         console.warn('[audio] re-acquire failed:', e);
     }
 
     // 3. The context/worklet is itself a zombie — the usual outcome after a long freeze:
     //    every flag reads healthy, yet nothing is ever pumped. Only a full rebuild fixes
     //    it, and this rung is what the old code was missing.
+    if (!isValid()) return false;
     rung('recovery 3/3: full graph rebuild', 'recovery_rebuild');
     try {
         teardownAudioGraph();
-        await setupAudioGraph();
+        await setupAudioGraph(expectedGen);
+        if (!isValid()) return false;
         if (await verified()) return true;
     } catch (e) {
+        if (isStreamCancelledError(e) || !isValid()) return false;
         console.warn('[audio] rebuild failed:', e);
     }
 
@@ -1105,6 +1220,7 @@ async function recoverAudio() {
 async function handleAudioInterruption(reason) {
     if (!isStreaming || audioRecovering) return;
     audioRecovering = true;
+    const myGen = streamGeneration;
     let warnTimer = null;
     try {
         // Don't cry wolf. A recovery that lands in a few hundred ms would otherwise log
@@ -1121,7 +1237,7 @@ async function handleAudioInterruption(reason) {
         // (Deferring it here was a bug: the `finally` cleanup cancelled the timer on this
         // very path, so a mic lost in the background was never reported at all.)
         if (document.visibilityState !== 'visible') {
-            if (!interruptionNotified) {
+            if (!interruptionNotified && isStreaming && streamGeneration === myGen) {
                 interruptionNotified = true;
                 notifyServerState(reason);
             }
@@ -1131,16 +1247,19 @@ async function handleAudioInterruption(reason) {
         if (!interruptionNotified) {
             warnTimer = setTimeout(() => {
                 warnTimer = null;
+                if (!isStreaming || streamGeneration !== myGen) return;
                 interruptionNotified = true;
                 notifyServerState(reason);
             }, INTERRUPTION_WARN_DELAY_MS);
         }
 
-        const recovered = await recoverAudio();
+        const recovered = await recoverAudio(myGen);
         if (warnTimer) {
             clearTimeout(warnTimer);
             warnTimer = null;
         }
+
+        if (!isStreaming || streamGeneration !== myGen) return;
 
         if (recovered) {
             console.log('[audio] recovered');
@@ -1158,10 +1277,14 @@ async function handleAudioInterruption(reason) {
             interruptionNotified = true;
             notifyServerState(reason);
         }
-        if (isStreaming) stopForAudioLoss('Microphone was interrupted — streaming stopped.');
+        if (isStreaming && streamGeneration === myGen) {
+            stopForAudioLoss('Microphone was interrupted — streaming stopped.');
+        }
     } finally {
         if (warnTimer) clearTimeout(warnTimer);
-        audioRecovering = false;
+        if (streamGeneration === myGen) {
+            audioRecovering = false;
+        }
     }
 }
 
@@ -1253,7 +1376,9 @@ function teardownTransport() {
 
 // ── Transport Connection ──────────────────────────────────────────────
 
-async function connectTransport() {
+async function connectTransport(expectedGen = streamGeneration) {
+    if (expectedGen !== streamGeneration) throw createStreamCancelledError();
+
     // The actual sample rate the browser settled on (may differ from 48kHz).
     const actualSampleRate = audioContext ? audioContext.sampleRate : 48000;
 
@@ -1265,22 +1390,29 @@ async function connectTransport() {
         // Try WebTransport first (low-latency UDP/QUIC).
         if ('WebTransport' in window) {
             try {
-                await connectWebTransport(actualSampleRate);
+                await connectWebTransport(actualSampleRate, expectedGen);
                 return;
             } catch (e) {
+                if (isStreamCancelledError(e) || expectedGen !== streamGeneration) {
+                    throw createStreamCancelledError();
+                }
                 console.warn('[transport] WebTransport failed, falling back to WebSocket:', e);
                 teardownTransport();
             }
         }
 
         // Fallback to WebSocket (reliable TCP).
-        await connectWebSocket(actualSampleRate);
+        await connectWebSocket(actualSampleRate, expectedGen);
     } finally {
-        isConnecting = false;
+        if (expectedGen === streamGeneration) {
+            isConnecting = false;
+        }
     }
 }
 
-async function connectWebTransport(sampleRate) {
+async function connectWebTransport(sampleRate, expectedGen = streamGeneration) {
+    if (expectedGen !== streamGeneration) throw createStreamCancelledError();
+
     // Bracket an IPv6 literal for the URL authority (RFC 3986); IPv4 is unchanged.
     // The server brackets the same way in its printed/QR URL (`url_host`).
     const host = serverInfo.lan_ip.includes(':') ? `[${serverInfo.lan_ip}]` : serverInfo.lan_ip;
@@ -1289,11 +1421,11 @@ async function connectWebTransport(sampleRate) {
     // Decode the base64 cert hash into bytes for certificate pinning.
     const hashBytes = Uint8Array.from(atob(serverInfo.cert_hash), (c) => c.charCodeAt(0));
 
-    transport = new WebTransport(url, {
+    const activeTransport = new WebTransport(url, {
         serverCertificateHashes: [{ algorithm: 'sha-256', value: hashBytes.buffer }],
         allowPooling: false,
     });
-    const activeTransport = transport;
+    transport = activeTransport;
 
     // Register the close handler immediately — before awaiting `ready` — so that if
     // the connection never establishes (e.g. UDP blocked), the rejected `closed`
@@ -1301,7 +1433,7 @@ async function connectWebTransport(sampleRate) {
     // the clean (.then) and errored (.catch) paths, for any close code, funnel into
     // the single transport-agnostic handler, which ignores events while still
     // connecting (isConnecting guard).
-    transport.closed
+    activeTransport.closed
         .then((info) => onTransportClosed('WebTransport', activeTransport, {
             clean: true,
             code: info && info.closeCode,
@@ -1313,39 +1445,99 @@ async function connectWebTransport(sampleRate) {
             reason: (err && err.message) || String(err),
         }));
 
-    const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('WebTransport connection timeout')), 1000)
-    );
-    await Promise.race([transport.ready, timeoutPromise]);
+    let timeoutId = null;
+    const timeoutPromise = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('WebTransport connection timeout')), 1000);
+    });
+    try {
+        await Promise.race([activeTransport.ready, timeoutPromise]);
+    } catch (e) {
+        if (expectedGen !== streamGeneration || activeTransport !== transport) {
+            try { activeTransport.close(); } catch (_) { /* already closing */ }
+            throw createStreamCancelledError();
+        }
+        throw e;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+
+    if (expectedGen !== streamGeneration || activeTransport !== transport) {
+        try { activeTransport.close(); } catch (_) { /* already closing */ }
+        throw createStreamCancelledError();
+    }
 
     // Datagram writer acquisition differs by engine (MDN BCD):
     // - Modern `createWritable()`: Safari 26.4+, Firefox 155+
     // - Legacy `writable`: Chromium 97+, Firefox 114+
     // Feature-detect so each engine takes the appropriate path.
-    const datagramStream = transport.datagrams;
+    const datagramStream = activeTransport.datagrams;
     const writable = typeof datagramStream.createWritable === 'function'
         ? datagramStream.createWritable()
         : datagramStream.writable;
-    datagramWriter = writable.getWriter();
+    const writer = writable.getWriter();
+
+    if (expectedGen !== streamGeneration || activeTransport !== transport) {
+        try { activeTransport.close(); } catch (_) { /* already closing */ }
+        throw createStreamCancelledError();
+    }
+
+    datagramWriter = writer;
     transportType = 'WebTransport';
     console.log('[transport] connected via WebTransport (QUIC/UDP)');
 }
 
-async function connectWebSocket(sampleRate) {
+async function connectWebSocket(sampleRate, expectedGen = streamGeneration) {
+    if (expectedGen !== streamGeneration) throw createStreamCancelledError();
+
     return new Promise((resolve, reject) => {
         const url = `wss://${location.host}/ws?token=${sessionToken}&sr=${sampleRate}`;
-        ws = new WebSocket(url);
-        ws.binaryType = 'arraybuffer';
-        const activeWs = ws;
+        const activeWs = new WebSocket(url);
+        activeWs.binaryType = 'arraybuffer';
+        ws = activeWs;
 
-        const timeoutId = setTimeout(() => {
-            if (ws.readyState !== WebSocket.OPEN) {
-                try { ws.close(); } catch (e) { /* ignore */ }
-                reject(new Error('WebSocket connection timeout'));
+        let settled = false;
+        let timeoutId = null;
+
+        const isCancelled = () => expectedGen !== streamGeneration || activeWs !== ws;
+        const detachPendingHandlers = () => {
+            activeWs.onopen = null;
+            activeWs.onerror = null;
+        };
+        const finishResolve = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            resolve();
+        };
+        const finishReject = (err, detachClose = false) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
+            detachPendingHandlers();
+            if (detachClose) activeWs.onclose = null;
+            reject(err);
+        };
+
+        timeoutId = setTimeout(() => {
+            if (activeWs.readyState !== WebSocket.OPEN) {
+                const cancelled = isCancelled();
+                try { activeWs.close(); } catch (e) { /* ignore */ }
+                finishReject(
+                    cancelled ? createStreamCancelledError() : new Error('WebSocket connection timeout'),
+                    cancelled,
+                );
             }
         }, 1000);
 
-        ws.onopen = () => {
+        activeWs.onopen = () => {
+            if (isCancelled()) {
+                activeWs.onopen = null;
+                activeWs.onerror = null;
+                activeWs.onclose = null;
+                try { activeWs.close(); } catch (e) { /* ignore */ }
+                finishReject(createStreamCancelledError(), true);
+                return;
+            }
             clearTimeout(timeoutId);
             transportType = 'WebSocket';
             console.log('[transport] connected via WebSocket (TCP — fallback)');
@@ -1359,16 +1551,26 @@ async function connectWebSocket(sampleRate) {
                 wtFallbackNotified = true;
                 showToast('Using WebSocket fallback — WebTransport (UDP) unavailable. Allow UDP on port 8443 in your firewall for lower latency.');
             }
-            resolve();
+            finishResolve();
         };
 
-        ws.onerror = () => {
-            clearTimeout(timeoutId);
-            reject(new Error('WebSocket connection failed'));
+        activeWs.onerror = () => {
+            const cancelled = isCancelled();
+            finishReject(
+                cancelled ? createStreamCancelledError() : new Error('WebSocket connection failed'),
+                cancelled,
+            );
         };
 
-        ws.onclose = (event) => {
+        activeWs.onclose = (event) => {
             clearTimeout(timeoutId);
+            if (!settled) {
+                const cancelled = isCancelled();
+                finishReject(
+                    cancelled ? createStreamCancelledError() : new Error('WebSocket connection failed'),
+                    cancelled,
+                );
+            }
             onTransportClosed('WebSocket', activeWs, {
                 clean: event.wasClean,
                 code: event.code,
@@ -1436,19 +1638,22 @@ async function handleUnexpectedDisconnect() {
 }
 
 async function reconnectLoop() {
+    const myGen = streamGeneration;
     reconnectAttempts = 0;
-    while (reconnectAttempts < MAX_RECONNECT_ATTEMPTS && isStreaming) {
+    while (reconnectAttempts < MAX_RECONNECT_ATTEMPTS && isStreaming && myGen === streamGeneration) {
         const delay = reconnectAttempts === 0 ? 0 : Math.min(1000 * reconnectAttempts, 4000);
         if (delay > 0) await sleep(delay);
         reconnectAttempts++;
-        if (!isStreaming) break;
+        if (!isStreaming || myGen !== streamGeneration) break;
 
         try {
             if (!(await renewToken())) {
                 // Server is reachable but rejected the session — pairing is stale.
                 break;
             }
-            await connectTransport();
+            if (!isStreaming || myGen !== streamGeneration) break;
+            await connectTransport(myGen);
+            if (!isStreaming || myGen !== streamGeneration) break;
 
             // The transport being back says nothing about the microphone: an OS
             // interruption can leave capture dead, in which case we would be
@@ -1458,7 +1663,7 @@ async function reconnectLoop() {
             // silently and leaving the terminal none the wiser.
             if (!isAudioHealthy()) {
                 await handleAudioInterruption('mic_interrupted');
-                if (!isStreaming) return; // every rung failed; it stopped us cleanly
+                if (!isStreaming || myGen !== streamGeneration) return; // every rung failed; it stopped us cleanly
             }
 
             // Reconnected successfully.
@@ -1469,19 +1674,26 @@ async function reconnectLoop() {
             updateServerSettings();
             return;
         } catch (e) {
+            if (isStreamCancelledError(e) || !isStreaming || myGen !== streamGeneration) {
+                break;
+            }
             console.warn(`[reconnect] attempt ${reconnectAttempts} failed:`, e);
             // Bail out early once the server is confirmed gone.
             if (!(await isServerAlive())) break;
         }
     }
 
-    isReconnecting = false;
-    if (isStreaming) {
+    if (myGen === streamGeneration) {
+        isReconnecting = false;
+    }
+    if (isStreaming && myGen === streamGeneration) {
         // Decide the terminal state with a single probe: a reachable server means
         // the session is just stale (re-pair in place); an unreachable one means a
         // reload is needed (the cert changes on restart).
         const gone = !(await isServerAlive());
-        returnToPairing(gone ? 'Server closed' : 'Session expired. Please pair again.', gone);
+        if (isStreaming && myGen === streamGeneration) {
+            returnToPairing(gone ? 'Server closed' : 'Session expired. Please pair again.', gone);
+        }
     }
 }
 
