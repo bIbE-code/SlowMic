@@ -22,7 +22,7 @@ struct Cli {
     port: u16,
 
     /// Audio output device name (substring match, case-insensitive).
-    /// Defaults to "CABLE Input" (Windows), "BlackHole" (macOS), or "VirtualQuicMic" (Linux).
+    /// Defaults to "CABLE Input" (Windows) or "BlackHole" (macOS).
     #[arg(short, long, env = "QUICMIC_DEVICE")]
     device: Option<String>,
 
@@ -203,8 +203,7 @@ fn set_terminal_title(title: &str) {
     #[cfg(not(windows))]
     {
         use std::io::Write;
-        // OSC 0 sets the window title in xterm, GNOME Terminal, Terminal.app,
-        // iTerm2, and most other terminals.
+        // OSC 0 sets the window title in Terminal.app, iTerm2, and other macOS terminals.
         print!("\x1b]0;{title}\x07");
         let _ = std::io::stdout().flush();
     }

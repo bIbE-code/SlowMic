@@ -38,7 +38,6 @@ body:
       options:
         - Windows
         - macOS
-        - Linux
     validations:
       required: true
   - type: input
@@ -53,7 +52,7 @@ body:
     id: device
     attributes:
       label: Virtual audio device
-      placeholder: "VB-CABLE / BlackHole / PulseAudio null-sink"
+      placeholder: "VB-CABLE / BlackHole"
     validations:
       required: false
   - type: input

@@ -25,19 +25,14 @@ on:
 
 jobs:
   publish-crates:
-    runs-on: ubuntu-latest
+    # Run on a supported platform (macOS) so `cargo package --locked` verifies
+    # the packaged crate builds against CoreAudio with no Linux ALSA headers.
+    runs-on: macos-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      # The verification build below compiles the crate, and cpal needs the ALSA
-      # development headers on Linux.
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

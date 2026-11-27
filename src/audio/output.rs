@@ -147,11 +147,8 @@ const DEFAULT_DEVICE: &str = "CABLE Input";
 #[cfg(target_os = "macos")]
 const DEFAULT_DEVICE: &str = "BlackHole";
 
-#[cfg(target_os = "linux")]
-const DEFAULT_DEVICE: &str = "VirtualQuicMic";
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-const DEFAULT_DEVICE: &str = "CABLE Input";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+compile_error!("QuicMic only supports Windows and macOS.");
 
 /// Find an output device by name substring (case-insensitive).
 /// Falls back to the platform-specific default virtual device if no explicit name is given.
@@ -732,5 +729,14 @@ mod tests {
         for frame in out.chunks_exact(channels) {
             assert_eq!(frame[0], frame[1]);
         }
+    }
+
+    #[test]
+    fn default_device_matches_supported_platform() {
+        #[cfg(target_os = "windows")]
+        assert_eq!(super::DEFAULT_DEVICE, "CABLE Input");
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(super::DEFAULT_DEVICE, "BlackHole");
     }
 }
