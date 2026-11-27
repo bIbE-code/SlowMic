@@ -4,7 +4,7 @@
 //! Submodules keep each concern self-contained; the public surface used by the
 //! rest of the crate is re-exported here.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::Ordering;
 
 use axum::extract::{Request, State};
@@ -158,16 +158,28 @@ async fn reject_during_shutdown(
     next.run(req).await
 }
 
-/// Start the HTTPS server (axum) on the given address.
+/// Start the HTTPS server (axum) using a TCP listener that was bound during startup.
 pub async fn run_https_server(
-    addr: SocketAddr,
+    listener: TcpListener,
     router: Router,
     tls_config: axum_server::tls_rustls::RustlsConfig,
     handle: axum_server::Handle<SocketAddr>,
+    ready_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
 ) -> anyhow::Result<()> {
-    info!(addr = %addr, "HTTPS server listening (TCP)");
+    // The TCP socket is bound by the caller before either server task is launched.
+    // Convert it to axum-server's listener before reporting readiness.
+    let server = match axum_server::tls_rustls::from_tcp_rustls(listener, tls_config) {
+        Ok(server) => server,
+        Err(error) => {
+            let _ = ready_tx.send(Err(error.to_string()));
+            return Err(error.into());
+        }
+    };
+    let _ = ready_tx.send(Ok(()));
 
-    axum_server::bind_rustls(addr, tls_config)
+    info!("HTTPS server listening (TCP)");
+
+    server
         .handle(handle)
         .serve(router.into_make_service_with_connect_info::<SocketAddr>())
         .await?;

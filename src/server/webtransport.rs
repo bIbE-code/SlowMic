@@ -1,11 +1,13 @@
 //! WebTransport (QUIC/UDP) — the primary low-latency transport. Runs its own
 //! QUIC endpoint (separate from the HTTP server) and feeds the shared state.
 
+use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tracing::{info, warn};
-use wtransport::{Endpoint, Identity, ServerConfig};
+use wtransport::{Endpoint, Identity, ServerConfig, VarInt};
 
 use super::state::{acquire_connection_slot, ConnectionGuard, StreamState};
 use crate::audio::{self, MAX_SAMPLES_PER_PACKET};
@@ -138,23 +140,49 @@ impl LossTracker {
 /// applies none on this path.
 pub async fn run_webtransport_server(
     identity: Identity,
-    port: u16,
+    addr: SocketAddr,
     stream: StreamState,
+    mut shutdown_rx: watch::Receiver<bool>,
+    ready_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
 ) -> anyhow::Result<()> {
     let config = ServerConfig::builder()
-        .with_bind_default(port)
+        .with_bind_address(addr)
         .with_identity(identity)
         .keep_alive_interval(Some(Duration::from_secs(3)))
         .max_idle_timeout(Some(Duration::from_secs(10)))
         .expect("valid idle timeout")
         .build();
 
-    let endpoint = Endpoint::server(config)?;
+    // Endpoint::server binds the UDP socket immediately. Report readiness only
+    // after that bind succeeds, so the startup QR is never printed prematurely.
+    let endpoint = match Endpoint::server(config) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            let _ = ready_tx.send(Err(error.to_string()));
+            return Err(error.into());
+        }
+    };
+    let _ = ready_tx.send(Ok(()));
 
-    info!(port = port, "WebTransport server listening (UDP/QUIC)");
+    info!(addr = %addr, "WebTransport server listening (UDP/QUIC)");
 
     loop {
-        let incoming = endpoint.accept().await;
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let incoming = tokio::select! {
+            biased;
+
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+
+            incoming = endpoint.accept() => incoming,
+        };
 
         // The WT accept loop bypasses the HTTP 503 middleware, so refuse new
         // sessions here once a shutdown is underway.
@@ -169,6 +197,16 @@ pub async fn run_webtransport_server(
             }
         });
     }
+
+    // The accept future has been dropped before closing the endpoint.
+    // This avoids Endpoint::accept() panicking when the endpoint is closed.
+    endpoint.close(VarInt::from_u32(0), b"QuicMic server shutting down");
+
+    endpoint.wait_idle().await;
+
+    info!("WebTransport server stopped");
+
+    Ok(())
 }
 
 /// Handle a single WebTransport session.

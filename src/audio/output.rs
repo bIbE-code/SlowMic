@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -43,6 +44,64 @@ const SKIP_COOLDOWN: Duration = Duration::from_secs(3);
 // ---------------------------------------------------------------------------
 // Output device management
 // ---------------------------------------------------------------------------
+
+/// Messages handled by the audio-output supervisor thread.
+enum SupervisorCommand {
+    DeviceError,
+    Shutdown,
+}
+
+/// Ensures the shared device status is marked unavailable whenever
+/// the supervisor thread exits, including during unwinding after a panic.
+struct DeviceStatusGuard(Arc<AtomicBool>);
+
+impl Drop for DeviceStatusGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Owns the audio supervisor thread and provides an explicit shutdown path.
+///
+/// The CPAL stream itself remains on its dedicated thread because `cpal::Stream`
+/// is not `Send` on all supported platforms. Dropping this handle also requests
+/// shutdown, so early returns during application startup cannot orphan the thread.
+pub struct OutputSupervisorHandle {
+    command_tx: Option<mpsc::Sender<SupervisorCommand>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl OutputSupervisorHandle {
+    /// Request shutdown and wait until the CPAL stream and supervisor thread exit.
+    pub fn shutdown(mut self) -> anyhow::Result<()> {
+        self.request_shutdown();
+        self.join()
+    }
+
+    fn request_shutdown(&mut self) {
+        if let Some(tx) = self.command_tx.take() {
+            let _ = tx.send(SupervisorCommand::Shutdown);
+        }
+    }
+
+    fn join(&mut self) -> anyhow::Result<()> {
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Audio output supervisor thread panicked"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OutputSupervisorHandle {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        // Best-effort cleanup for every early-return path. The supervisor checks
+        // for shutdown while waiting for device errors and during retry backoff.
+        let _ = self.join();
+    }
+}
 
 /// List all available audio output devices and return their names.
 pub fn list_output_devices() -> Vec<String> {
@@ -265,7 +324,7 @@ fn open_output_stream(
     ring: &Arc<RingBuffer>,
     source_sample_rate: &Arc<AtomicU32>,
     latency_threshold: &Arc<AtomicU32>,
-    err_tx: mpsc::Sender<()>,
+    command_tx: mpsc::Sender<SupervisorCommand>,
 ) -> anyhow::Result<Stream> {
     let device = find_device(device_name)?;
     let default_config = device.default_output_config()?;
@@ -290,7 +349,7 @@ fn open_output_stream(
             let ring = ring.clone();
             let source_rate = source_sample_rate.clone();
             let threshold = latency_threshold.clone();
-            let err_tx = err_tx.clone();
+            let command_tx = command_tx.clone();
             let mut resampler = ResamplerState::new();
             // No skip yet on this stream. The cooldown only spaces out *repeated*
             // skips; it must not delay the first one. Starting it at build time
@@ -353,7 +412,7 @@ fn open_output_stream(
                 move |err| {
                     error!("Audio output stream error: {}", err);
                     // Signal the supervisor to rebuild; ignore if it has gone away.
-                    let _ = err_tx.send(());
+                    let _ = command_tx.send(SupervisorCommand::DeviceError);
                 },
                 None,
             )?
@@ -383,21 +442,25 @@ fn open_output_stream(
 /// A virtual device that is disabled or removed mid-session, then restored, thus
 /// recovers automatically with no restart. Blocks until the initial stream is
 /// built (or fails), so a bad `--device` name remains a fatal startup error.
+///
+/// The returned handle is the sole lifecycle owner: call `shutdown()` during a
+/// normal Core shutdown, or let it drop on an early-return path.
 pub fn spawn_output_supervisor(
     device_name: Option<String>,
     ring: Arc<RingBuffer>,
     source_sample_rate: Arc<AtomicU32>,
     latency_threshold: Arc<AtomicU32>,
     device_ok: Arc<AtomicBool>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<OutputSupervisorHandle> {
     let (init_tx, init_rx) = mpsc::channel::<anyhow::Result<()>>();
+    let (command_tx, command_rx) = mpsc::channel::<SupervisorCommand>();
+    let initial_stream_command_tx = command_tx.clone();
+    let supervisor_command_tx = command_tx.clone();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("audio-output".into())
         .spawn(move || {
-            // The cpal error callback signals here when the active stream dies.
-            let (err_tx, err_rx) = mpsc::channel::<()>();
-
+            let _device_status_guard = DeviceStatusGuard(device_ok.clone());
             // Initial build: report success/failure so a bad device name stays a
             // fatal startup error (as before).
             let mut stream = match open_output_stream(
@@ -405,7 +468,7 @@ pub fn spawn_output_supervisor(
                 &ring,
                 &source_sample_rate,
                 &latency_threshold,
-                err_tx.clone(),
+                initial_stream_command_tx,
             ) {
                 Ok(stream) => {
                     device_ok.store(true, Ordering::SeqCst);
@@ -413,32 +476,51 @@ pub fn spawn_output_supervisor(
                     stream
                 }
                 Err(e) => {
+                    device_ok.store(false, Ordering::SeqCst);
                     let _ = init_tx.send(Err(e));
                     return;
                 }
             };
 
-            // Supervise: rebuild on any device failure.
-            loop {
-                // Block until the error callback reports the stream is dead.
-                if err_rx.recv().is_err() {
-                    return; // all senders gone — should not happen; exit quietly.
-                }
+            // Supervise: rebuild on device failure, but remain interruptible while
+            // waiting and retrying so Core shutdown never waits for an outage loop.
+            while let Ok(SupervisorCommand::DeviceError) = command_rx.recv() {
                 device_ok.store(false, Ordering::SeqCst);
                 warn!("Audio output device lost; rebuilding the output stream...");
                 drop(stream);
-                while err_rx.try_recv().is_ok() {} // coalesce repeated signals
+
+                // Coalesce stale errors from the stream that just failed. Preserve
+                // an explicit shutdown request if one was already queued.
+                loop {
+                    match command_rx.try_recv() {
+                        Ok(SupervisorCommand::DeviceError) => {}
+                        Ok(SupervisorCommand::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+                            device_ok.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                    }
+                }
 
                 let mut attempts: u32 = 0;
                 stream = loop {
-                    std::thread::sleep(Duration::from_secs(1));
+                    match command_rx.recv_timeout(Duration::from_secs(1)) {
+                        Ok(SupervisorCommand::Shutdown)
+                        | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            device_ok.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        Ok(SupervisorCommand::DeviceError)
+                        | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+
                     attempts += 1;
                     match open_output_stream(
                         device_name.as_deref(),
                         &ring,
                         &source_sample_rate,
                         &latency_threshold,
-                        err_tx.clone(),
+                        supervisor_command_tx.clone(),
                     ) {
                         Ok(stream) => break stream,
                         // Don't log every second. The loss was already warned once
@@ -451,18 +533,34 @@ pub fn spawn_output_supervisor(
                         }
                     }
                 };
-                while err_rx.try_recv().is_ok() {} // drop signals from the rebuild
+
+                // A device error may have arrived during stream construction. Leave
+                // it queued so the next supervisor iteration can rebuild again.
                 device_ok.store(true, Ordering::SeqCst);
                 info!(attempts, "Audio output stream rebuilt; playback resumed");
             }
+
+            device_ok.store(false, Ordering::SeqCst);
+            drop(stream);
+            info!("Audio output supervisor stopped");
         })?;
 
     // Wait for the initial build so a startup failure is fatal, as before.
     match init_rx.recv() {
-        Ok(result) => result,
-        Err(_) => Err(anyhow::anyhow!(
-            "Audio output thread exited before initialization"
-        )),
+        Ok(Ok(())) => Ok(OutputSupervisorHandle {
+            command_tx: Some(command_tx),
+            thread: Some(thread),
+        }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(anyhow::anyhow!(
+                "Audio output thread exited before initialization"
+            ))
+        }
     }
 }
 
