@@ -3,16 +3,41 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{info, warn};
 
 use super::state::{acquire_connection_slot, AppState, ConnectionGuard};
-use crate::audio::{self, MAX_SAMPLE_RATE};
+use crate::audio::{self, MAX_SAMPLES_PER_PACKET, MAX_SAMPLE_RATE};
+
+const WS_HEADER_SIZE: usize = 4;
+const WS_MIN_MESSAGE_SIZE: usize = WS_HEADER_SIZE + 2;
+const WS_MAX_MESSAGE_SIZE: usize = WS_HEADER_SIZE + MAX_SAMPLES_PER_PACKET * 2;
+
+const WS_PING_INTERVAL: Duration = Duration::from_secs(5);
+const WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Return true when `data` matches the currently outstanding Ping ID and
+/// arrived strictly before `sent_at + timeout`.
+fn pong_matches(
+    pending_ping: Option<(Instant, u64)>,
+    data: &[u8],
+    now: Instant,
+    timeout: Duration,
+) -> bool {
+    match pending_ping {
+        Some((sent_at, expected_id)) => {
+            now < sent_at + timeout && data == expected_id.to_be_bytes().as_slice()
+        }
+        None => false,
+    }
+}
 
 #[derive(Deserialize)]
 pub(super) struct WsQuery {
@@ -84,7 +109,9 @@ pub(super) async fn handle_ws_upgrade(
     // drop. Otherwise the slot would leak and lock out every future client until
     // the server restarts.
     let guard = ConnectionGuard::new(state.stream.is_connected.clone());
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state, guard, cancel_rx))
+    ws.max_message_size(WS_MAX_MESSAGE_SIZE)
+        .max_frame_size(WS_MAX_MESSAGE_SIZE)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, guard, cancel_rx))
 }
 
 /// Process an authenticated WebSocket connection.
@@ -110,44 +137,231 @@ async fn handle_ws_connection(
     state.stream.packets_received.store(0, Ordering::Relaxed);
     state.stream.packets_lost.store(0, Ordering::Relaxed);
 
+    // Server-initiated heartbeat. The first Ping is sent after 5 seconds.
+    let mut ping_interval =
+        tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    // Only one Ping may be outstanding at a time.
+    // Its ID is echoed by the client in the corresponding Pong.
+    let mut next_ping_id = 0u64;
+    let mut pending_ping: Option<(Instant, u64)> = None;
+
+    // Single reusable Pong timeout timer pinned outside the loop so active
+    // audio packets never drop and recreate a Tokio Sleep on every iteration.
+    let pong_timeout = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(pong_timeout);
+
+    enum WsEvent {
+        Cancel,
+        PingTick,
+        PongTimeout,
+        MessageClosed,
+        Continue,
+    }
+
     loop {
-        tokio::select! {
+        let event = tokio::select! {
             cancel = cancel_rx.recv() => {
-                // A newer connection took over (F5 handover) or the server is
-                // shutting down. Either way, end this session — dropping the
-                // socket closes it; clients detect a shutdown via the 503 API. A
-                // `Lagged` error means several cancels coalesced — still a definite
-                // cancel, so we end the session either way.
                 if let Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) = cancel {
                     warn!(skipped = n, "Cancel channel lagged; ending session");
                 }
+                WsEvent::Cancel
+            }
+
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Binary(data))) => {
+                        if !(WS_MIN_MESSAGE_SIZE..=WS_MAX_MESSAGE_SIZE).contains(&data.len()) {
+                            continue;
+                        }
+
+                        state.stream.packets_received.fetch_add(1, Ordering::Relaxed);
+                        audio::decode_into_ring(&data[WS_HEADER_SIZE..], &state.stream.ring);
+                        WsEvent::Continue
+                    }
+
+                    Some(Ok(Message::Pong(data))) => {
+                        if pong_matches(pending_ping, data.as_ref(), Instant::now(), WS_PONG_TIMEOUT) {
+                            pending_ping = None;
+                        }
+
+                        WsEvent::Continue
+                    }
+
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                        WsEvent::MessageClosed
+                    }
+
+                    // Ping frames are automatically answered by Axum/Tungstenite.
+                    // Other message types are not used by the audio protocol.
+                    Some(Ok(_)) => WsEvent::Continue,
+                }
+            }
+
+            _ = ping_interval.tick() => WsEvent::PingTick,
+
+            _ = &mut pong_timeout, if pending_ping.is_some() => WsEvent::PongTimeout,
+        };
+
+        match event {
+            WsEvent::Cancel => {
                 info!("WebSocket session ended (handover or shutdown)");
                 break;
             }
-            msg = socket.recv() => {
-                let msg = match msg {
-                    Some(Ok(m)) => m,
-                    _ => break,
-                };
 
-                match msg {
-                    Message::Binary(data) => {
-                        // Header is 4 bytes (seq) + at least one i16 sample. The
-                        // socket is authenticated, so frames only come from the
-                        // paired client; `decode_into_ring` caps the sample count
-                        // defensively regardless.
-                        if data.len() < 6 {
-                            continue;
-                        }
-                        state.stream.packets_received.fetch_add(1, Ordering::Relaxed);
-                        audio::decode_into_ring(&data[4..], &state.stream.ring);
+            WsEvent::MessageClosed => break,
+
+            WsEvent::PingTick => {
+                if pending_ping.is_none() {
+                    next_ping_id = next_ping_id.wrapping_add(1);
+
+                    let payload = next_ping_id.to_be_bytes().to_vec().into();
+
+                    if let Err(err) = socket.send(Message::Ping(payload)).await {
+                        warn!(error = %err, "Failed to send WebSocket Ping");
+                        break;
                     }
-                    Message::Close(_) => break,
-                    _ => {}
+
+                    let sent_at = Instant::now();
+                    pending_ping = Some((sent_at, next_ping_id));
+                    pong_timeout.as_mut().reset(sent_at + WS_PONG_TIMEOUT);
                 }
             }
+
+            WsEvent::PongTimeout => {
+                warn!("WebSocket Pong timeout; disconnecting client");
+                break;
+            }
+
+            WsEvent::Continue => {}
         }
     }
 
     info!("WebSocket client disconnected");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pong_matches;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+    use tokio::time::Instant;
+
+    #[test]
+    fn pong_matches_validates_id_and_deadline() {
+        let sent_at = Instant::now();
+        let timeout = Duration::from_secs(15);
+        let id = 42u64;
+        let payload = id.to_be_bytes();
+
+        // Matching payload strictly before deadline is accepted.
+        assert!(pong_matches(
+            Some((sent_at, id)),
+            &payload,
+            sent_at + Duration::from_secs(14),
+            timeout,
+        ));
+        // Exact deadline boundary and beyond are rejected.
+        assert!(!pong_matches(
+            Some((sent_at, id)),
+            &payload,
+            sent_at + timeout,
+            timeout,
+        ));
+        assert!(!pong_matches(
+            Some((sent_at, id)),
+            &payload,
+            sent_at + timeout + Duration::from_millis(1),
+            timeout,
+        ));
+        // Mismatched ID, wrong payload length, or no pending ping are rejected.
+        assert!(!pong_matches(
+            Some((sent_at, id)),
+            &99u64.to_be_bytes(),
+            sent_at + Duration::from_secs(1),
+            timeout,
+        ));
+        assert!(!pong_matches(
+            Some((sent_at, id)),
+            &[0, 1, 2],
+            sent_at + Duration::from_secs(1),
+            timeout,
+        ));
+        assert!(!pong_matches(None, &payload, sent_at, timeout));
+    }
+
+    #[tokio::test]
+    async fn reused_pong_timeout_survives_packets_and_resets_across_cycles() {
+        enum Input {
+            AudioPacket,
+            SendPing(u64),
+            RecvPong(Vec<u8>),
+        }
+
+        let timeout = Duration::from_millis(60);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let driver = tokio::spawn(async move {
+            let mut pending_ping: Option<(Instant, u64)> = None;
+            let pong_timeout = tokio::time::sleep(Duration::ZERO);
+            tokio::pin!(pong_timeout);
+
+            let mut packets = 0u32;
+            loop {
+                tokio::select! {
+                    msg = rx.recv() => match msg {
+                        Some(Input::AudioPacket) => packets += 1,
+                        Some(Input::SendPing(id)) => {
+                            let sent_at = Instant::now();
+                            pending_ping = Some((sent_at, id));
+                            pong_timeout.as_mut().reset(sent_at + timeout);
+                        }
+                        Some(Input::RecvPong(data)) => {
+                            if pong_matches(pending_ping, &data, Instant::now(), timeout) {
+                                pending_ping = None;
+                            }
+                        }
+                        None => return (false, packets),
+                    },
+                    _ = &mut pong_timeout, if pending_ping.is_some() => {
+                        return (true, packets);
+                    }
+                }
+            }
+        });
+
+        // With no pending ping, the initial Duration::ZERO sleep must not fire.
+        tx.send(Input::AudioPacket).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!driver.is_finished());
+
+        // Cycle 1: send ping, interleave packets, reply with matching pong.
+        tx.send(Input::SendPing(1)).unwrap();
+        tx.send(Input::AudioPacket).unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        tx.send(Input::RecvPong(1u64.to_be_bytes().to_vec()))
+            .unwrap();
+        tx.send(Input::AudioPacket).unwrap();
+
+        // Wait past Cycle 1's original deadline: must stay alive.
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        assert!(!driver.is_finished());
+
+        // Cycle 2: reset timer for ping #2, send wrong pong + audio packets -> must time out.
+        tx.send(Input::SendPing(2)).unwrap();
+        tx.send(Input::RecvPong(1u64.to_be_bytes().to_vec()))
+            .unwrap();
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let _ = tx.send(Input::AudioPacket);
+        }
+
+        let (timed_out, packets) = tokio::time::timeout(Duration::from_secs(1), driver)
+            .await
+            .expect("driver should time out promptly")
+            .unwrap();
+        assert!(timed_out, "mismatched pong must lead to PongTimeout");
+        assert!(packets >= 3);
+    }
 }
