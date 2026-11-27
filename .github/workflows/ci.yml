@@ -46,6 +46,12 @@ jobs:
       - name: Check Formatting
         run: cargo fmt --all -- --check
 
+      - name: Check Web Client JavaScript
+        run: |
+          node --check web/app.js
+          node --check web/worklet.js
+          node --test scripts/test-web.mjs
+
   check:
     name: Clippy & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -75,8 +81,11 @@ jobs:
         with:
           key: ${{ matrix.os }}
 
+      - name: Run Cargo Check
+        run: cargo check
+
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Run Tests
         run: cargo test
