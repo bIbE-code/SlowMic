@@ -103,13 +103,14 @@ impl AudioController for audio::OutputSupervisorHandle {
 
 type AudioStarter = Box<
     dyn FnOnce(
-        Option<String>,
-        Arc<audio::RingBuffer>,
-        Arc<AtomicU32>,
-        Arc<AtomicU32>,
-        Arc<AtomicBool>,
-        Arc<dyn Fn(bool) + Send + Sync>,
-    ) -> anyhow::Result<Box<dyn AudioController>>,
+            Option<String>,
+            Arc<audio::RingBuffer>,
+            Arc<AtomicU32>,
+            Arc<AtomicU32>,
+            Arc<AtomicBool>,
+            Arc<dyn Fn(bool) + Send + Sync>,
+        ) -> anyhow::Result<Box<dyn AudioController>>
+        + Send,
 >;
 
 struct CoreShared {
