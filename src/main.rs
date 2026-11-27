@@ -1,8 +1,4 @@
 mod app;
-mod audio;
-mod server;
-mod tls;
-mod update_check;
 
 #[tokio::main]
 async fn main() {

@@ -51,13 +51,32 @@ enum SupervisorCommand {
     Shutdown,
 }
 
+/// Optional callback notified whenever `device_ok` transitions between states.
+type DeviceStatusCallback = Arc<dyn Fn(bool) + Send + Sync>;
+
+fn set_device_status(
+    device_ok: &AtomicBool,
+    on_status_change: &Option<DeviceStatusCallback>,
+    ok: bool,
+) {
+    let prev = device_ok.swap(ok, Ordering::SeqCst);
+    if prev != ok {
+        if let Some(cb) = on_status_change {
+            cb(ok);
+        }
+    }
+}
+
 /// Ensures the shared device status is marked unavailable whenever
 /// the supervisor thread exits, including during unwinding after a panic.
-struct DeviceStatusGuard(Arc<AtomicBool>);
+struct DeviceStatusGuard {
+    device_ok: Arc<AtomicBool>,
+    on_status_change: Option<DeviceStatusCallback>,
+}
 
 impl Drop for DeviceStatusGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        set_device_status(&self.device_ok, &self.on_status_change, false);
     }
 }
 
@@ -451,6 +470,7 @@ pub fn spawn_output_supervisor(
     source_sample_rate: Arc<AtomicU32>,
     latency_threshold: Arc<AtomicU32>,
     device_ok: Arc<AtomicBool>,
+    on_status_change: Option<DeviceStatusCallback>,
 ) -> anyhow::Result<OutputSupervisorHandle> {
     let (init_tx, init_rx) = mpsc::channel::<anyhow::Result<()>>();
     let (command_tx, command_rx) = mpsc::channel::<SupervisorCommand>();
@@ -460,7 +480,10 @@ pub fn spawn_output_supervisor(
     let thread = std::thread::Builder::new()
         .name("audio-output".into())
         .spawn(move || {
-            let _device_status_guard = DeviceStatusGuard(device_ok.clone());
+            let _device_status_guard = DeviceStatusGuard {
+                device_ok: device_ok.clone(),
+                on_status_change: on_status_change.clone(),
+            };
             // Initial build: report success/failure so a bad device name stays a
             // fatal startup error (as before).
             let mut stream = match open_output_stream(
@@ -471,12 +494,12 @@ pub fn spawn_output_supervisor(
                 initial_stream_command_tx,
             ) {
                 Ok(stream) => {
-                    device_ok.store(true, Ordering::SeqCst);
+                    set_device_status(&device_ok, &on_status_change, true);
                     let _ = init_tx.send(Ok(()));
                     stream
                 }
                 Err(e) => {
-                    device_ok.store(false, Ordering::SeqCst);
+                    set_device_status(&device_ok, &on_status_change, false);
                     let _ = init_tx.send(Err(e));
                     return;
                 }
@@ -485,7 +508,7 @@ pub fn spawn_output_supervisor(
             // Supervise: rebuild on device failure, but remain interruptible while
             // waiting and retrying so Core shutdown never waits for an outage loop.
             while let Ok(SupervisorCommand::DeviceError) = command_rx.recv() {
-                device_ok.store(false, Ordering::SeqCst);
+                set_device_status(&device_ok, &on_status_change, false);
                 warn!("Audio output device lost; rebuilding the output stream...");
                 drop(stream);
 
@@ -495,7 +518,7 @@ pub fn spawn_output_supervisor(
                     match command_rx.try_recv() {
                         Ok(SupervisorCommand::DeviceError) => {}
                         Ok(SupervisorCommand::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
-                            device_ok.store(false, Ordering::SeqCst);
+                            set_device_status(&device_ok, &on_status_change, false);
                             return;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
@@ -507,7 +530,7 @@ pub fn spawn_output_supervisor(
                     match command_rx.recv_timeout(Duration::from_secs(1)) {
                         Ok(SupervisorCommand::Shutdown)
                         | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            device_ok.store(false, Ordering::SeqCst);
+                            set_device_status(&device_ok, &on_status_change, false);
                             return;
                         }
                         Ok(SupervisorCommand::DeviceError)
@@ -536,11 +559,11 @@ pub fn spawn_output_supervisor(
 
                 // A device error may have arrived during stream construction. Leave
                 // it queued so the next supervisor iteration can rebuild again.
-                device_ok.store(true, Ordering::SeqCst);
+                set_device_status(&device_ok, &on_status_change, true);
                 info!(attempts, "Audio output stream rebuilt; playback resumed");
             }
 
-            device_ok.store(false, Ordering::SeqCst);
+            set_device_status(&device_ok, &on_status_change, false);
             drop(stream);
             info!("Audio output supervisor stopped");
         })?;

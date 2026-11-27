@@ -15,6 +15,7 @@ use tracing::{info, warn};
 
 use super::state::{acquire_connection_slot, AppState, ConnectionGuard};
 use crate::audio::{self, MAX_SAMPLES_PER_PACKET, MAX_SAMPLE_RATE};
+use crate::core::{ClientTransport, CoreEvent};
 
 const WS_HEADER_SIZE: usize = 4;
 const WS_MIN_MESSAGE_SIZE: usize = WS_HEADER_SIZE + 2;
@@ -108,10 +109,10 @@ pub(super) async fn handle_ws_upgrade(
     // completes); moving the guard into it still releases the connection slot on
     // drop. Otherwise the slot would leak and lock out every future client until
     // the server restarts.
-    let guard = ConnectionGuard::new(state.stream.is_connected.clone());
+    let guard = ConnectionGuard::for_stream(&state.stream);
     ws.max_message_size(WS_MAX_MESSAGE_SIZE)
         .max_frame_size(WS_MAX_MESSAGE_SIZE)
-        .on_upgrade(move |socket| handle_ws_connection(socket, state, guard, cancel_rx))
+        .on_upgrade(move |socket| handle_ws_connection(socket, addr, state, guard, cancel_rx))
 }
 
 /// Process an authenticated WebSocket connection.
@@ -123,6 +124,7 @@ pub(super) async fn handle_ws_upgrade(
 /// cancellation can slip through between slot acquisition and the upgrade.
 async fn handle_ws_connection(
     mut socket: WebSocket,
+    remote_addr: SocketAddr,
     state: AppState,
     guard: ConnectionGuard,
     mut cancel_rx: tokio::sync::broadcast::Receiver<()>,
@@ -131,11 +133,19 @@ async fn handle_ws_connection(
     info!("WebSocket client connected (fallback mode)");
 
     let _guard = guard;
+    state
+        .stream
+        .set_active_transport(Some(ClientTransport::WebSocket));
 
     // Stats are per session: reset so the reported counters reflect this stream.
     // The WebSocket transport is reliable TCP, so it never reports loss.
     state.stream.packets_received.store(0, Ordering::Relaxed);
     state.stream.packets_lost.store(0, Ordering::Relaxed);
+    state.stream.emit_event(CoreEvent::ClientConnected {
+        transport: ClientTransport::WebSocket,
+        remote_addr: remote_addr.to_string(),
+        sample_rate: state.stream.source_sample_rate.load(Ordering::Relaxed),
+    });
 
     // Server-initiated heartbeat. The first Ping is sent after 5 seconds.
     let mut ping_interval =
@@ -177,7 +187,11 @@ async fn handle_ws_connection(
                         }
 
                         state.stream.packets_received.fetch_add(1, Ordering::Relaxed);
-                        audio::decode_into_ring(&data[WS_HEADER_SIZE..], &state.stream.ring);
+                        let (peak, rms) = audio::decode_into_ring_with_level(
+                            &data[WS_HEADER_SIZE..],
+                            &state.stream.ring,
+                        );
+                        state.stream.record_audio_level(peak, rms);
                         WsEvent::Continue
                     }
 
@@ -238,6 +252,13 @@ async fn handle_ws_connection(
         }
     }
 
+    let packets_received = state.stream.packets_received.load(Ordering::Relaxed);
+    let packets_lost = state.stream.packets_lost.load(Ordering::Relaxed);
+    state.stream.emit_event(CoreEvent::ClientDisconnected {
+        transport: ClientTransport::WebSocket,
+        packets_received,
+        packets_lost,
+    });
     info!("WebSocket client disconnected");
 }
 

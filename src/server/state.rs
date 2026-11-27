@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::audio::RingBuffer;
+use crate::core::{noise_gate_linear_to_db, ClientTransport, CoreEvent, CoreSettings};
 use crate::tls::TlsIdentity;
 
 /// State shared between both transport handlers and the HTTP API.
@@ -29,6 +30,56 @@ pub struct StreamState {
     /// output device is lost (disabled/removed) and the supervisor is rebuilding it;
     /// surfaced to the client via `/api/stats` so the UI can warn the user.
     pub device_ok: Arc<AtomicBool>,
+    /// Maximum incoming sample magnitude (`0..=32768`) observed since the last VU
+    /// sampling interval. Updated lock-free on the receive hot path.
+    pub audio_peak: Arc<AtomicU32>,
+    /// Most recent packet RMS (`f32::to_bits()`, normalized `0.0..=1.0`).
+    pub audio_rms: Arc<AtomicU32>,
+    /// Active transport kind (`0` = none, `1` = WebTransport, `2` = WebSocket).
+    pub active_transport: Arc<AtomicU8>,
+    /// Optional Core event broadcast channel for UI/control adapters.
+    pub event_tx: Option<tokio::sync::broadcast::Sender<CoreEvent>>,
+}
+
+impl StreamState {
+    /// Emit a Core event if an event channel is attached.
+    pub(crate) fn emit_event(&self, event: CoreEvent) {
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(event);
+        }
+    }
+
+    /// Update lock-free audio level atomics from a decoded incoming packet.
+    #[inline]
+    pub(crate) fn record_audio_level(&self, peak: u16, rms: f32) {
+        self.audio_peak
+            .fetch_max(u32::from(peak), Ordering::Relaxed);
+        self.audio_rms.store(rms.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Record the currently active transport kind.
+    pub(crate) fn set_active_transport(&self, transport: Option<ClientTransport>) {
+        let code = transport.map_or(0, ClientTransport::to_u8);
+        self.active_transport.store(code, Ordering::Relaxed);
+    }
+
+    /// Read the currently active transport kind.
+    pub(crate) fn active_transport(&self) -> Option<ClientTransport> {
+        ClientTransport::from_u8(self.active_transport.load(Ordering::Relaxed))
+    }
+
+    /// Snapshot the current audio processing settings.
+    pub(crate) fn current_settings(&self) -> CoreSettings {
+        let noise_gate = f32::from_bits(self.noise_gate.load(Ordering::Relaxed));
+        let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
+        let latency_threshold_ms = self.latency_threshold.load(Ordering::Relaxed);
+        CoreSettings {
+            noise_gate,
+            noise_gate_db: noise_gate_linear_to_db(noise_gate),
+            gain,
+            latency_threshold_ms,
+        }
+    }
 }
 
 /// Consecutive failed PIN attempts (per client IP) before a lockout kicks in.
@@ -143,16 +194,43 @@ pub(super) async fn acquire_connection_slot(is_connected: &AtomicBool) -> bool {
 /// the session task ends (completion, cancellation, or panic).
 pub(super) struct ConnectionGuard {
     is_connected: Arc<AtomicBool>,
+    active_transport: Option<Arc<AtomicU8>>,
+    audio_peak: Option<Arc<AtomicU32>>,
+    audio_rms: Option<Arc<AtomicU32>>,
 }
 
 impl ConnectionGuard {
+    #[cfg(test)]
     pub(super) fn new(is_connected: Arc<AtomicBool>) -> Self {
-        Self { is_connected }
+        Self {
+            is_connected,
+            active_transport: None,
+            audio_peak: None,
+            audio_rms: None,
+        }
+    }
+
+    pub(super) fn for_stream(stream: &StreamState) -> Self {
+        Self {
+            is_connected: stream.is_connected.clone(),
+            active_transport: Some(stream.active_transport.clone()),
+            audio_peak: Some(stream.audio_peak.clone()),
+            audio_rms: Some(stream.audio_rms.clone()),
+        }
     }
 }
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
+        if let Some(transport) = &self.active_transport {
+            transport.store(0, Ordering::Relaxed);
+        }
+        if let Some(peak) = &self.audio_peak {
+            peak.store(0, Ordering::Relaxed);
+        }
+        if let Some(rms) = &self.audio_rms {
+            rms.store(0.0f32.to_bits(), Ordering::Relaxed);
+        }
         self.is_connected.store(false, Ordering::SeqCst);
     }
 }

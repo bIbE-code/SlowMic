@@ -16,22 +16,45 @@ pub const MAX_SAMPLES_PER_PACKET: usize = 480;
 /// WebTransport path also rejects oversize datagrams up front). A well-formed
 /// frame is always within the cap. A trailing odd byte, if any, is ignored by
 /// `as_chunks`.
+#[cfg(test)]
 pub fn decode_into_ring(pcm_bytes: &[u8], ring: &RingBuffer) {
+    let _ = decode_into_ring_with_level(pcm_bytes, ring);
+}
+
+/// Decode little-endian i16 PCM from `pcm_bytes`, push it into `ring`, and
+/// return `(peak_abs, rms_normalized)` for lock-free VU metering.
+///
+/// Computes peak and RMS in the same pass as decoding with zero allocations or
+/// synchronization overhead on the receive hot path.
+pub fn decode_into_ring_with_level(pcm_bytes: &[u8], ring: &RingBuffer) -> (u16, f32) {
     let mut samples = [0i16; MAX_SAMPLES_PER_PACKET];
     let mut count = 0;
+    let mut peak: u16 = 0;
+    let mut sum_sq: f64 = 0.0;
     let (chunks, _) = pcm_bytes.as_chunks::<2>();
     for chunk in chunks.iter().take(MAX_SAMPLES_PER_PACKET) {
-        samples[count] = i16::from_le_bytes(*chunk);
+        let sample = i16::from_le_bytes(*chunk);
+        samples[count] = sample;
         count += 1;
+        let mag = sample.unsigned_abs();
+        if mag > peak {
+            peak = mag;
+        }
+        let s = f64::from(sample);
+        sum_sq += s * s;
     }
     if count > 0 {
         ring.push(&samples[..count]);
+        let rms = ((sum_sq / count as f64).sqrt() / 32768.0).clamp(0.0, 1.0) as f32;
+        (peak, rms)
+    } else {
+        (0, 0.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_into_ring, MAX_SAMPLES_PER_PACKET};
+    use super::{decode_into_ring, decode_into_ring_with_level, MAX_SAMPLES_PER_PACKET};
     use crate::audio::RingBuffer;
 
     #[test]
@@ -52,5 +75,32 @@ mod tests {
         let bytes = vec![0u8; (MAX_SAMPLES_PER_PACKET + 50) * 2];
         decode_into_ring(&bytes, &ring);
         assert_eq!(ring.len(), MAX_SAMPLES_PER_PACKET);
+    }
+
+    #[test]
+    fn decode_into_ring_with_level_computes_peak_and_rms() {
+        let ring = RingBuffer::new(64);
+
+        // Empty input returns zero levels and pushes nothing.
+        assert_eq!(decode_into_ring_with_level(&[], &ring), (0, 0.0));
+        assert_eq!(ring.len(), 0);
+
+        // Silence returns zero levels.
+        let silence = [0u8; 4];
+        assert_eq!(decode_into_ring_with_level(&silence, &ring), (0, 0.0));
+
+        // Half-scale square wave (+16384, -16384) has peak 16384 and RMS 0.5.
+        let mut half = Vec::new();
+        half.extend_from_slice(&16384i16.to_le_bytes());
+        half.extend_from_slice(&(-16384i16).to_le_bytes());
+        let (peak, rms) = decode_into_ring_with_level(&half, &ring);
+        assert_eq!(peak, 16384);
+        assert!((rms - 0.5).abs() < 1e-6);
+
+        // Full-scale negative sample (i16::MIN = -32768) must not overflow.
+        let full_neg = i16::MIN.to_le_bytes();
+        let (peak, rms) = decode_into_ring_with_level(&full_neg, &ring);
+        assert_eq!(peak, 32768);
+        assert!((rms - 1.0).abs() < 1e-6);
     }
 }

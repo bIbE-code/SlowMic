@@ -198,7 +198,7 @@ mod tests {
     use axum::response::Response;
     use serde_json::json;
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -225,6 +225,10 @@ mod tests {
             cancel_tx,
             is_shutdown: Arc::new(AtomicBool::new(false)),
             device_ok: Arc::new(AtomicBool::new(true)),
+            audio_peak: Arc::new(AtomicU32::new(0)),
+            audio_rms: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            active_transport: Arc::new(AtomicU8::new(0)),
+            event_tx: None,
         };
         AppState {
             stream,
@@ -567,5 +571,71 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_ne!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn api_endpoints_emit_core_events() {
+        use crate::core::CoreEvent;
+
+        let mut state = test_state();
+        let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(16);
+        state.stream.event_tx = Some(event_tx);
+        let app = build_router(state);
+
+        // 1. Successful pairing emits ClientPaired.
+        let resp = app
+            .clone()
+            .oneshot(post("/api/pair", json!({ "pin": "123456" })))
+            .await
+            .unwrap();
+        let pair_json = body_json(resp).await;
+        let token = pair_json["token"].as_str().unwrap().to_string();
+        assert!(matches!(
+            event_rx.try_recv().unwrap(),
+            CoreEvent::ClientPaired
+        ));
+
+        // 2. Updating settings emits SettingsChanged.
+        let resp = app
+            .clone()
+            .oneshot(post(
+                "/api/settings",
+                json!({ "token": token, "gain": 2.0 }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(matches!(
+            event_rx.try_recv().unwrap(),
+            CoreEvent::SettingsChanged { settings } if (settings.gain - 2.0).abs() < 1e-6
+        ));
+
+        // 3. Client audio state reports known and normalized unknown reasons.
+        let resp = app
+            .clone()
+            .oneshot(post(
+                "/api/client-state",
+                json!({ "token": token, "reason": "mic_lost" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(matches!(
+            event_rx.try_recv().unwrap(),
+            CoreEvent::ClientAudioState { reason } if reason == "mic_lost"
+        ));
+
+        let resp = app
+            .oneshot(post(
+                "/api/client-state",
+                json!({ "token": token, "reason": "unexpected_reason" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(matches!(
+            event_rx.try_recv().unwrap(),
+            CoreEvent::ClientAudioState { reason } if reason == "unspecified"
+        ));
     }
 }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::state::AppState;
+use crate::core::CoreEvent;
 
 #[derive(Serialize)]
 pub(super) struct ServerInfo {
@@ -169,6 +170,7 @@ pub(super) async fn handle_pair(
     }
 
     info!("Device paired successfully");
+    state.stream.emit_event(CoreEvent::ClientPaired);
 
     Json(PairResponse {
         success: true,
@@ -321,10 +323,15 @@ pub(super) async fn handle_update_settings(
         info!(latency_threshold = clamped, "Latency threshold updated");
     }
 
+    let updated = state.stream.current_settings();
+    state
+        .stream
+        .emit_event(CoreEvent::SettingsChanged { settings: updated });
+
     Json(SettingsResponse {
-        noise_gate: f32::from_bits(state.stream.noise_gate.load(Ordering::Relaxed)),
-        gain: f32::from_bits(state.stream.gain.load(Ordering::Relaxed)),
-        latency_threshold: state.stream.latency_threshold.load(Ordering::Relaxed),
+        noise_gate: updated.noise_gate,
+        gain: updated.gain,
+        latency_threshold: updated.latency_threshold_ms,
     })
     .into_response()
 }
@@ -362,27 +369,51 @@ pub(super) async fn handle_client_state(
         return StatusCode::UNAUTHORIZED;
     }
 
-    match body.reason.as_str() {
-        "mic_lost" => warn!(
-            "Client lost microphone access (taken by another app) — recovering; no audio until it succeeds"
-        ),
-        "mic_interrupted" => warn!(
-            "Client microphone interrupted (call or another app) — recovering; no audio until it succeeds"
-        ),
+    let normalized_reason = match body.reason.as_str() {
+        "mic_lost" => {
+            warn!(
+                "Client lost microphone access (taken by another app) — recovering; no audio until it succeeds"
+            );
+            "mic_lost"
+        }
+        "mic_interrupted" => {
+            warn!(
+                "Client microphone interrupted (call or another app) — recovering; no audio until it succeeds"
+            );
+            "mic_interrupted"
+        }
         // Progress notes while an announced interruption is being worked on, so a slow
         // recovery (typically after a phone call) narrates itself instead of leaving the
         // operator staring at silence. Only sent once the warning above has gone out — a
         // recovery that lands faster than that stays a single quiet line.
-        "recovery_resume" => info!("Client recovery: resuming the audio context"),
-        "recovery_reacquire" => info!("Client recovery: re-acquiring the microphone"),
-        "recovery_rebuild" => info!("Client recovery: rebuilding the audio graph"),
+        "recovery_resume" => {
+            info!("Client recovery: resuming the audio context");
+            "recovery_resume"
+        }
+        "recovery_reacquire" => {
+            info!("Client recovery: re-acquiring the microphone");
+            "recovery_reacquire"
+        }
+        "recovery_rebuild" => {
+            info!("Client recovery: rebuilding the audio graph");
+            "recovery_rebuild"
+        }
         // Closes the episode in the log, so the operator sees the interruption *end*
         // rather than the terminal just going quiet again. Worded to stand on its own,
         // because a fast recovery beats the warning and arrives without one.
-        "audio_resumed" => info!("Client microphone recovered after an interruption"),
-        // Never echo an unrecognised, client-supplied string into the log.
-        _ => warn!("Client reported an unspecified audio interruption"),
-    }
+        "audio_resumed" => {
+            info!("Client microphone recovered after an interruption");
+            "audio_resumed"
+        }
+        // Never echo an unrecognised, client-supplied string into the log or UI events.
+        _ => {
+            warn!("Client reported an unspecified audio interruption");
+            "unspecified"
+        }
+    };
+    state.stream.emit_event(CoreEvent::ClientAudioState {
+        reason: normalized_reason.to_string(),
+    });
 
     StatusCode::NO_CONTENT
 }

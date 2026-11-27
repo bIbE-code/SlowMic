@@ -11,6 +11,7 @@ use wtransport::{Endpoint, Identity, ServerConfig, VarInt};
 
 use super::state::{acquire_connection_slot, ConnectionGuard, StreamState};
 use crate::audio::{self, MAX_SAMPLES_PER_PACKET};
+use crate::core::{ClientTransport, CoreEvent};
 
 /// Expected datagram header size: 4 bytes sequence number.
 const HEADER_SIZE: usize = 4;
@@ -280,20 +281,28 @@ async fn handle_session(
     // Claim the RAII slot guard immediately, so the connection slot is released on
     // every exit path from here on — an accept() error or a panic included —
     // rather than relying on a manual reset in each early-return branch.
-    let _guard = ConnectionGuard::new(stream.is_connected.clone());
+    let _guard = ConnectionGuard::for_stream(&stream);
 
     let connection = session_request.accept().await?;
+    let remote_addr = connection.remote_address();
 
     info!(
-        authority = %connection.remote_address(),
+        authority = %remote_addr,
         "WebTransport client connected"
     );
+
+    stream.set_active_transport(Some(ClientTransport::WebTransport));
 
     // Stats are per session: reset them when this fresh connection starts so the
     // reported loss and counters reflect the current stream, not the process
     // lifetime.
     stream.packets_received.store(0, Ordering::Relaxed);
     stream.packets_lost.store(0, Ordering::Relaxed);
+    stream.emit_event(CoreEvent::ClientConnected {
+        transport: ClientTransport::WebTransport,
+        remote_addr: remote_addr.to_string(),
+        sample_rate: stream.source_sample_rate.load(Ordering::Relaxed),
+    });
     let mut loss = LossTracker::new();
     let mut total_packets: u64 = 0;
     let mut pending_loss: u64 = 0;
@@ -353,7 +362,11 @@ async fn handle_session(
                             }
                         }
 
-                        audio::decode_into_ring(&data[HEADER_SIZE..], &stream.ring);
+                        let (peak, rms) = audio::decode_into_ring_with_level(
+                            &data[HEADER_SIZE..],
+                            &stream.ring,
+                        );
+                        stream.record_audio_level(peak, rms);
                     }
                     Err(e) => {
                         info!(error = %e, "Datagram stream ended");
@@ -364,6 +377,11 @@ async fn handle_session(
         }
     }
 
+    stream.emit_event(CoreEvent::ClientDisconnected {
+        transport: ClientTransport::WebTransport,
+        packets_received: total_packets,
+        packets_lost: loss.lost,
+    });
     info!(
         packets = total_packets,
         lost = loss.lost,

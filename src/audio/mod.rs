@@ -10,8 +10,8 @@ mod output;
 mod processor;
 mod ring_buffer;
 
-pub use output::{list_output_devices, spawn_output_supervisor};
-pub use processor::{decode_into_ring, MAX_SAMPLES_PER_PACKET};
+pub use output::{list_output_devices, spawn_output_supervisor, OutputSupervisorHandle};
+pub use processor::{decode_into_ring_with_level, MAX_SAMPLES_PER_PACKET};
 pub use ring_buffer::RingBuffer;
 
 /// Maximum sample rate accepted from a client; anything higher is ignored.
