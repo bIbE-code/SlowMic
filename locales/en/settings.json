@@ -1,0 +1,11 @@
+{
+  "title": "Settings",
+  "section.appearance": "Appearance",
+  "section.audio": "Audio",
+  "section.network": "Network",
+  "appearance.glass_transparency": "Glass Transparency",
+  "appearance.glass_transparency_hint": "0% is fully opaque, 100% is fully transparent.",
+  "appearance.language": "Language",
+  "saved": "Settings saved.",
+  "restart_notice": "Some changes require restarting QuicMic to take effect."
+}

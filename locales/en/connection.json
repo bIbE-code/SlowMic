@@ -1,0 +1,12 @@
+{
+  "status.waiting": "Waiting for client connection",
+  "status.paired": "Client paired",
+  "status.connected": "Connected via {transport}",
+  "status.disconnected": "Client disconnected",
+  "setup.title": "Setup instructions:",
+  "setup.step_scan_qr": "1. Scan the QR code below with your phone camera",
+  "setup.step_open_url": "2. Or open: {url}",
+  "setup.step_enter_pin": "   and enter PIN: {pin}",
+  "transport.webtransport": "WebTransport",
+  "transport.websocket": "WebSocket"
+}

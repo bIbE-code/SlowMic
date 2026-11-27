@@ -1,0 +1,10 @@
+{
+  "config.load_failed": "Failed to load configuration file '{path}': {reason}. The original file was preserved.",
+  "config.save_failed": "Failed to save configuration file '{path}': {reason}.",
+  "config.invalid_value": "Invalid configuration value for '{field}': {reason}.",
+  "config.unsupported_version": "Configuration schema_version {version} is not supported (supported: 1).",
+  "audio.device_not_found": "Audio output device '{device}' was not found.",
+  "network.invalid_ip": "Invalid IP address: '{ip}'.",
+  "network.bind_failed": "Failed to bind server on {address}: {reason}.",
+  "i18n.unsupported_language": "Unsupported language '{language}'."
+}

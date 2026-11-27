@@ -1,0 +1,12 @@
+{
+  "status.waiting": "클라이언트 연결 대기 중",
+  "status.paired": "클라이언트 페어링됨",
+  "status.connected": "{transport}로 연결됨",
+  "status.disconnected": "클라이언트 연결 해제됨",
+  "setup.title": "연결 방법:",
+  "setup.step_scan_qr": "1. 휴대폰 카메라로 아래 QR 코드를 스캔하세요",
+  "setup.step_open_url": "2. 또는 주소 열기: {url}",
+  "setup.step_enter_pin": "   PIN 입력: {pin}",
+  "transport.webtransport": "WebTransport",
+  "transport.websocket": "WebSocket"
+}

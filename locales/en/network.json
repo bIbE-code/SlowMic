@@ -1,0 +1,8 @@
+{
+  "settings.port": "Server Port",
+  "settings.bind_ip": "Bind IP Address",
+  "settings.bind_ip_auto": "Auto-detect LAN IP",
+  "settings.update_check": "Check for Updates on Startup",
+  "status.lan_ip": "LAN IP: {ip}",
+  "status.port": "Port: {port}"
+}

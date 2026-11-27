@@ -1,0 +1,10 @@
+{
+  "config.load_failed": "설정 파일 '{path}'을(를) 불러오지 못했습니다: {reason}. 원본 파일은 보존되었습니다.",
+  "config.save_failed": "설정 파일 '{path}'을(를) 저장하지 못했습니다: {reason}.",
+  "config.invalid_value": "'{field}' 설정값이 올바르지 않습니다: {reason}.",
+  "config.unsupported_version": "설정 schema_version {version}은(는) 지원되지 않습니다 (지원 버전: 1).",
+  "audio.device_not_found": "오디오 출력 장치 '{device}'을(를) 찾을 수 없습니다.",
+  "network.invalid_ip": "올바르지 않은 IP 주소입니다: '{ip}'.",
+  "network.bind_failed": "{address}에 서버를 바인딩하지 못했습니다: {reason}.",
+  "i18n.unsupported_language": "지원하지 않는 언어입니다: '{language}'."
+}

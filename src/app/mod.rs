@@ -1,28 +1,34 @@
 //! Temporary terminal application adapter.
 //!
-//! Parses CLI arguments, configures terminal logging (shared with Core's log
-//! ring buffer), renders the pairing banner and QR code to stdout, and forwards
-//! Ctrl+C to `CoreHandle::request_shutdown()`. All server, audio, and runtime
-//! lifecycle ownership lives in `crate::core`.
+//! Parses CLI arguments, loads persistent YAML configuration with CLI
+//! overrides (`defaults < YAML < CLI`), configures terminal logging (shared
+//! with Core's log ring buffer), renders localized pairing instructions and
+//! QR code to stdout, and forwards Ctrl+C to `CoreHandle::request_shutdown()`.
+//! All server, audio, and runtime lifecycle ownership lives in `crate::core`.
+
+use std::path::PathBuf;
 
 use clap::Parser;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-use quicmic::core::{self, CoreConfig, CoreLogBuffer, CoreRuntime};
+use quicmic::core::{
+    self, CliOverrides, ConfigStore, CoreHandle, CoreLogBuffer, CoreRuntime, Localizer,
+};
 
 /// QuicMic — Turn any device with a microphone and a web browser into a wireless PC microphone.
 #[derive(Parser)]
 #[command(name = "quicmic", version, about)]
 struct Cli {
     /// Port for both HTTPS (TCP) and WebTransport (UDP).
-    #[arg(short, long, default_value = "8443", env = "QUICMIC_PORT")]
-    port: u16,
+    /// Defaults to the YAML value or 8443.
+    #[arg(short, long, env = "QUICMIC_PORT")]
+    port: Option<u16>,
 
     /// Audio output device name (substring match, case-insensitive).
-    /// Defaults to "CABLE Input" (Windows) or "BlackHole" (macOS).
+    /// Defaults to the YAML value or platform default ("CABLE Input" on Windows, "BlackHole" on macOS).
     #[arg(short, long, env = "QUICMIC_DEVICE")]
     device: Option<String>,
 
@@ -40,22 +46,29 @@ struct Cli {
     dump_certs: bool,
 
     /// Initial noise gate threshold in dB: -100 = Off, 0 = max (default -50).
-    /// Mirrors the web UI slider; can be adjusted at runtime from the phone.
-    #[arg(long, default_value = "-50", allow_hyphen_values = true)]
-    noise_gate: f32,
+    /// Mirrors the web UI slider; overrides the YAML value for this run.
+    #[arg(long, allow_hyphen_values = true)]
+    noise_gate: Option<f32>,
 
     /// Initial audio gain as a linear multiplier (1.0 = unity, range 0.1–6.3).
-    /// The web UI shows it as perceived loudness (e.g. 2.0 ≈ 150%, 3.16 = 200%)
-    /// and can adjust it at runtime.
-    #[arg(long, default_value = "1.0")]
-    gain: f32,
+    /// Overrides the YAML value for this run.
+    #[arg(long)]
+    gain: Option<f32>,
 
-    /// Initial latency-recovery threshold in milliseconds (50-500; lower = less
-    /// delay, higher = fewer skips). When the output buffer grows past this, the
-    /// oldest audio is skipped to catch up. A legacy `0` ("off") means 500.
-    /// Can be adjusted at runtime via the web UI.
-    #[arg(long, default_value = "150")]
-    latency_threshold: u32,
+    /// Initial latency-recovery threshold in milliseconds (50-500).
+    /// Overrides the YAML value for this run.
+    #[arg(long)]
+    latency_threshold: Option<u32>,
+
+    /// Path to a persistent YAML configuration file.
+    /// Defaults to the OS configuration path (%APPDATA%\QuicMic\config.yaml or
+    /// ~/Library/Application Support/QuicMic/config.yaml).
+    #[arg(long, env = "QUICMIC_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// Display language override (`en` or `ko`). Overrides the YAML value for this run.
+    #[arg(long, env = "QUICMIC_LANG")]
+    lang: Option<String>,
 
     /// List available audio output devices and exit.
     #[arg(long)]
@@ -83,20 +96,57 @@ pub(crate) async fn run() -> anyhow::Result<()> {
 
     let cli = Cli::parse();
 
+    let store = match cli.config {
+        Some(path) => ConfigStore::new(path),
+        None => ConfigStore::default_store()?,
+    };
+
+    let load_result = match store.load_or_default() {
+        Ok(res) => res,
+        Err(err) => {
+            let err_loc = Localizer::with_fallback(cli.lang.as_deref().unwrap_or("en"));
+            eprintln!(
+                "{}",
+                err_loc.t_with(
+                    "errors.config.load_failed",
+                    &[
+                        ("path", &store.path().display().to_string()),
+                        ("reason", &err.to_string()),
+                    ],
+                )
+            );
+            return Err(err.into());
+        }
+    };
+
+    if !load_result.unknown_fields.is_empty() {
+        warn!(
+            fields = ?load_result.unknown_fields,
+            path = %load_result.path.display(),
+            "Unknown fields in configuration file were ignored"
+        );
+    }
+
+    let effective_lang = cli
+        .lang
+        .as_deref()
+        .unwrap_or(&load_result.config.appearance.language);
+    let cli_localizer = Localizer::new(effective_lang)?;
+
     if cli.list_devices {
-        println!("Available audio output devices:");
-        for (i, name) in core::list_output_devices().iter().enumerate() {
-            println!("  [{}] {}", i, name);
+        let devices = core::list_output_devices();
+        if devices.is_empty() {
+            println!("{}", cli_localizer.t("audio.devices.none_found"));
+        } else {
+            println!("{}", cli_localizer.t("audio.devices.available_header"));
+            for (i, name) in devices.iter().enumerate() {
+                println!("  [{}] {}", i, name);
+            }
         }
         return Ok(());
     }
 
-    set_terminal_title("QuicMic");
-
-    let ip = match &cli.ip {
-        Some(raw) => Some(core::parse_ip_arg(raw)?),
-        None => None,
-    };
+    set_terminal_title(&cli_localizer.t("app.name"));
 
     // List audio devices in the terminal log before starting Core.
     let devices = core::list_output_devices();
@@ -105,31 +155,37 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         info!("  [{}] {}", i, name);
     }
 
-    let config = CoreConfig {
+    let overrides = CliOverrides {
         port: cli.port,
         device: cli.device,
-        ip,
+        ip: cli.ip,
         pin: cli.pin,
         dump_certs: cli.dump_certs,
         noise_gate_db: cli.noise_gate,
         gain: cli.gain,
         latency_threshold_ms: cli.latency_threshold,
-        enable_update_check: !cli.no_update_check,
-        log_buffer: Some(log_buffer),
+        no_update_check: cli.no_update_check,
+        language: cli.lang,
     };
+    let config = core::resolve_core_config(&load_result.config, &overrides, Some(log_buffer))?;
 
     let runtime = CoreRuntime::start(config).await?;
     let handle = runtime.handle();
 
-    // Render the pairing banner and QR code from Core's state snapshot.
+    // Render the pairing banner and QR code using Core's state snapshot and translations.
     let snapshot = handle.snapshot();
     print_banner(
+        &handle,
         &snapshot.url,
         &snapshot.pairing_pin,
         &snapshot.cert_hash_base64,
     );
     if let Err(e) = qr2term::print_qr(&snapshot.qr_payload) {
-        info!("Could not print QR code: {}", e);
+        let msg = handle.translate_with(
+            "notifications.qr.unavailable",
+            &[("reason", &e.to_string())],
+        );
+        info!("{}", msg);
     }
 
     // Forward Ctrl+C to Core's UI-independent graceful shutdown trigger, while
@@ -144,35 +200,115 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     }
 }
 
-fn print_banner(url: &str, pin: &str, cert_hash: &str) {
-    let version = format!("QuicMic v{}", env!("CARGO_PKG_VERSION"));
+/// Approximate terminal column width so CJK/Hangul banner lines align with ASCII.
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_display_width).sum()
+}
+
+fn char_display_width(ch: char) -> usize {
+    match ch as u32 {
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE10..=0xFE19
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6 => 2,
+        _ => 1,
+    }
+}
+
+fn pad_right_columns(text: &str, target_cols: usize) -> String {
+    let width = display_width(text);
+    if width >= target_cols {
+        text.to_string()
+    } else {
+        format!("{}{}", text, " ".repeat(target_cols - width))
+    }
+}
+
+fn print_banner(handle: &CoreHandle, url: &str, pin: &str, cert_hash: &str) {
+    let version = format!(
+        "{} v{}",
+        handle.translate("app.name"),
+        env!("CARGO_PKG_VERSION")
+    );
     let cert_prefix = if cert_hash.len() >= 20 {
         &cert_hash[..20]
     } else {
         cert_hash
     };
 
-    // Every row is padded to a fixed inner width so the borders always line up,
-    // regardless of the URL / PIN / hash lengths.
-    const W: usize = 59;
-    let row = |s: &str| println!("║ {:<width$} ║", s, width = W - 2);
-    let step = |s: &str| println!("║ │ {:<width$} │ ║", s, width = W - 6);
+    let url_label = format!("{}:", handle.translate("app.banner.url_label"));
+    let pin_label = format!("{}:", handle.translate("app.banner.pin_label"));
+    let cert_label = format!("{}:", handle.translate("app.banner.cert_label"));
+    let label_cols = [
+        display_width(&url_label),
+        display_width(&pin_label),
+        display_width(&cert_label),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(14)
+        + 1;
+
+    let step_title = handle.translate("connection.setup.title");
+    let step_qr = handle.translate("connection.setup.step_scan_qr");
+    let step_url = handle.translate_with("connection.setup.step_open_url", &[("url", url)]);
+    let step_pin = handle.translate_with("connection.setup.step_enter_pin", &[("pin", pin)]);
+
+    // Inner box width scales slightly if a longer localized line requires it.
+    let min_inner = 57usize;
+    let url_row = format!("{} {}", pad_right_columns(&url_label, label_cols), url);
+    let pin_row = format!("{} {}", pad_right_columns(&pin_label, label_cols), pin);
+    let cert_row = format!(
+        "{} {}",
+        pad_right_columns(&cert_label, label_cols),
+        cert_prefix
+    );
+
+    let max_step_w = [
+        display_width(&step_title),
+        display_width(&step_qr),
+        display_width(&step_url),
+        display_width(&step_pin),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0)
+        + 4;
+    let max_row_w = [
+        display_width(&version),
+        display_width(&url_row),
+        display_width(&pin_row),
+        display_width(&cert_row),
+        max_step_w,
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(min_inner);
+    let inner_w = min_inner.max(max_row_w);
+    let outer_w = inner_w + 2;
+
+    let row = |s: &str| println!("║ {} ║", pad_right_columns(s, inner_w));
+    let step = |s: &str| println!("║ │ {} │ ║", pad_right_columns(s, inner_w - 4));
 
     println!();
-    println!("╔{}╗", "═".repeat(W));
+    println!("╔{}╗", "═".repeat(outer_w));
     row(&version);
     row("");
-    row(&format!("URL:          {}", url));
-    row(&format!("Pairing PIN:  {}", pin));
-    row(&format!("Cert SHA-256: {}", cert_prefix));
+    row(&url_row);
+    row(&pin_row);
+    row(&cert_row);
     row("");
-    println!("║ ┌{}┐ ║", "─".repeat(W - 4));
-    step("Setup instructions:");
-    step("1. Scan the QR code below with your phone camera");
-    step(&format!("2. Or open: {}", url));
-    step(&format!("   and enter PIN: {}", pin));
-    println!("║ └{}┘ ║", "─".repeat(W - 4));
-    println!("╚{}╝", "═".repeat(W));
+    println!("║ ┌{}┐ ║", "─".repeat(inner_w - 2));
+    step(&step_title);
+    step(&step_qr);
+    step(&step_url);
+    step(&step_pin);
+    println!("║ └{}┘ ║", "─".repeat(inner_w - 2));
+    println!("╚{}╝", "═".repeat(outer_w));
     println!();
 }
 

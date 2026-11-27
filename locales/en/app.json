@@ -1,0 +1,13 @@
+{
+  "name": "QuicMic",
+  "tagline": "Wireless LAN Microphone Server",
+  "status.running": "Server is running",
+  "status.shutting_down": "Shutting down server...",
+  "status.stopped": "Server stopped",
+  "tray.show_ui": "Show QuicMic",
+  "tray.hide_ui": "Hide UI",
+  "tray.exit_server": "Exit Server",
+  "banner.url_label": "URL",
+  "banner.pin_label": "Pairing PIN",
+  "banner.cert_label": "Cert SHA-256"
+}

@@ -4,6 +4,7 @@
 //! output supervisor, optional update-check task, and bounded event/log streams
 //! without any dependency on terminal I/O or a GUI framework.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -15,10 +16,15 @@ use tracing::info;
 
 use crate::{audio, server, tls, update_check};
 
+use super::config::{
+    AppearanceConfig, ConfigError, DEFAULT_GAIN, DEFAULT_GLASS_TRANSPARENCY,
+    DEFAULT_LATENCY_THRESHOLD_MS, DEFAULT_NOISE_GATE_DB, DEFAULT_PORT, GLASS_TRANSPARENCY_MAX,
+};
 use super::events::{
     noise_gate_db_to_linear, AudioLevel, CoreEvent, CoreLifecycle, CoreLogEntry, CoreSettings,
     CoreSettingsUpdate, CoreSnapshot, CoreStats, UpdateInfo,
 };
+use super::i18n::{I18nError, Localizer, DEFAULT_LANGUAGE};
 use super::log_buffer::CoreLogBuffer;
 use super::network::{detect_lan_ip, url_host};
 
@@ -55,6 +61,11 @@ pub struct CoreConfig {
     pub latency_threshold_ms: u32,
     /// Run the best-effort background GitHub release check.
     pub enable_update_check: bool,
+    /// Persistent desktop UI glass transparency percentage (`0..=100`).
+    /// `0` = fully opaque; `100` = fully transparent.
+    pub glass_transparency: u8,
+    /// Initial active display language code (`"en"` or `"ko"`).
+    pub language: String,
     /// Optional shared log buffer attached to the host's `tracing_subscriber`.
     pub log_buffer: Option<CoreLogBuffer>,
 }
@@ -62,15 +73,17 @@ pub struct CoreConfig {
 impl Default for CoreConfig {
     fn default() -> Self {
         Self {
-            port: 8443,
+            port: DEFAULT_PORT,
             device: None,
             ip: None,
             pin: None,
             dump_certs: false,
-            noise_gate_db: -50.0,
-            gain: 1.0,
-            latency_threshold_ms: 150,
+            noise_gate_db: DEFAULT_NOISE_GATE_DB,
+            gain: DEFAULT_GAIN,
+            latency_threshold_ms: DEFAULT_LATENCY_THRESHOLD_MS,
             enable_update_check: true,
+            glass_transparency: DEFAULT_GLASS_TRANSPARENCY,
+            language: DEFAULT_LANGUAGE.to_string(),
             log_buffer: None,
         }
     }
@@ -116,6 +129,8 @@ struct CoreShared {
     vu_wake: Notify,
     last_vu_peak: AtomicU32,
     last_vu_rms: AtomicU32,
+    glass_transparency: AtomicU8,
+    localizer: Localizer,
 }
 
 /// Thread-safe, clonable control handle for interacting with a running Core.
@@ -186,6 +201,7 @@ impl CoreHandle {
             audio_device_ok: stream.device_ok.load(Ordering::Relaxed),
             source_sample_rate: sample_rate,
             settings: stream.current_settings(),
+            appearance: self.appearance(),
             stats: CoreStats {
                 packets_received: received,
                 packets_lost: lost,
@@ -270,6 +286,73 @@ impl CoreHandle {
         self.shared.log_buffer.recent(limit)
     }
 
+    /// Return the current appearance preferences (`glass_transparency` and `language`).
+    pub fn appearance(&self) -> AppearanceConfig {
+        AppearanceConfig {
+            glass_transparency: self.shared.glass_transparency.load(Ordering::Relaxed),
+            language: self.shared.localizer.language(),
+        }
+    }
+
+    /// Update glass transparency (`0..=100`, where `0` = opaque and `100` = fully
+    /// transparent) without touching platform window APIs directly.
+    pub fn set_glass_transparency(&self, transparency: u8) -> Result<u8, ConfigError> {
+        if transparency > GLASS_TRANSPARENCY_MAX {
+            return Err(ConfigError::Validation {
+                field: "appearance.glass_transparency",
+                message: format!(
+                    "must be between 0 and {GLASS_TRANSPARENCY_MAX} (got {transparency})"
+                ),
+            });
+        }
+        self.shared
+            .glass_transparency
+            .store(transparency, Ordering::Relaxed);
+        let appearance = self.appearance();
+        let _ = self
+            .shared
+            .event_tx
+            .send(CoreEvent::AppearanceChanged { appearance });
+        Ok(transparency)
+    }
+
+    /// Return the currently active normalized language code (e.g. `"en"`, `"ko"`).
+    pub fn language(&self) -> String {
+        self.shared.localizer.language()
+    }
+
+    /// Switch the active display language at runtime without restarting Core.
+    pub fn set_language(&self, lang: &str) -> Result<String, I18nError> {
+        let resolved = self.shared.localizer.set_language(lang)?;
+        let _ = self.shared.event_tx.send(CoreEvent::LanguageChanged {
+            language: resolved.clone(),
+        });
+        let _ = self.shared.event_tx.send(CoreEvent::AppearanceChanged {
+            appearance: self.appearance(),
+        });
+        Ok(resolved)
+    }
+
+    /// List all supported localization language codes discovered in `locales/`.
+    pub fn available_languages(&self) -> Vec<String> {
+        self.shared.localizer.available_languages()
+    }
+
+    /// Look up a localized string for `key` using the active language.
+    pub fn translate(&self, key: &str) -> String {
+        self.shared.localizer.t(key)
+    }
+
+    /// Look up a localized string for `key` and substitute `{name}` placeholders.
+    pub fn translate_with(&self, key: &str, params: &[(&str, &str)]) -> String {
+        self.shared.localizer.t_with(key, params)
+    }
+
+    /// Export a complete key-value translation bundle (for a future Tauri frontend).
+    pub fn translation_bundle(&self, lang: Option<&str>) -> BTreeMap<String, String> {
+        self.shared.localizer.bundle(lang)
+    }
+
     /// Request a graceful Core shutdown. Non-blocking and idempotent; safe to
     /// call from async tasks, UI commands, tray menu handlers, or Ctrl+C.
     pub fn request_shutdown(&self) {
@@ -319,6 +402,19 @@ impl CoreRuntime {
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
+
+        // Validate appearance/localization inputs before opening audio or sockets.
+        if config.glass_transparency > GLASS_TRANSPARENCY_MAX {
+            return Err(ConfigError::Validation {
+                field: "appearance.glass_transparency",
+                message: format!(
+                    "must be between 0 and {GLASS_TRANSPARENCY_MAX} (got {})",
+                    config.glass_transparency
+                ),
+            }
+            .into());
+        }
+        let localizer = Localizer::new(&config.language)?;
 
         // Validate/generate pairing PIN early before opening audio or sockets.
         let pin = match config.pin {
@@ -565,6 +661,8 @@ impl CoreRuntime {
             vu_wake: Notify::new(),
             last_vu_peak: AtomicU32::new(0.0f32.to_bits()),
             last_vu_rms: AtomicU32::new(0.0f32.to_bits()),
+            glass_transparency: AtomicU8::new(config.glass_transparency),
+            localizer,
         });
 
         let handle = CoreHandle {
@@ -914,6 +1012,7 @@ mod tests {
             latency_threshold_ms: 150,
             enable_update_check: false,
             log_buffer,
+            ..Default::default()
         }
     }
 
@@ -1272,5 +1371,252 @@ mod tests {
         )
         .await;
         assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn core_starts_with_default_persisted_config() {
+        use crate::core::config::{resolve_core_config, CliOverrides, ConfigStore};
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "quicmic-rt-default-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.yaml");
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_default().unwrap();
+
+        let overrides = CliOverrides {
+            port: Some(0),
+            ip: Some("127.0.0.1".to_string()),
+            pin: Some("123456".to_string()),
+            no_update_check: true,
+            ..Default::default()
+        };
+        let cfg = resolve_core_config(&loaded.config, &overrides, None).unwrap();
+
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let runtime = CoreRuntime::start_with_audio(
+            cfg,
+            mock_audio_starter(init_count, shutdown_called.clone(), false),
+        )
+        .await
+        .unwrap();
+
+        let snap = runtime.handle().snapshot();
+        assert_eq!(snap.appearance.glass_transparency, 30);
+        assert_eq!(snap.appearance.language, "en");
+        assert_eq!(runtime.handle().translate("settings.title"), "Settings");
+
+        runtime.shutdown().await.unwrap();
+        assert!(shutdown_called.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn core_starts_with_persisted_yaml_settings() {
+        use crate::core::config::{
+            resolve_core_config, CliOverrides, ConfigStore, PersistentConfig,
+        };
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "quicmic-rt-persisted-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.yaml");
+        let store = ConfigStore::new(path);
+
+        let mut persisted = PersistentConfig::default();
+        persisted.appearance.glass_transparency = 65;
+        persisted.appearance.language = "ko".to_string();
+        persisted.audio.gain = 2.0;
+        persisted.audio.noise_gate_db = -40.0;
+        persisted.audio.latency_threshold_ms = 220;
+        store.save(&persisted).unwrap();
+
+        let loaded = store.load_or_default().unwrap();
+        let overrides = CliOverrides {
+            port: Some(0),
+            ip: Some("127.0.0.1".to_string()),
+            pin: Some("123456".to_string()),
+            no_update_check: true,
+            ..Default::default()
+        };
+        let cfg = resolve_core_config(&loaded.config, &overrides, None).unwrap();
+
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let runtime = CoreRuntime::start_with_audio(
+            cfg,
+            mock_audio_starter(init_count, shutdown_called, false),
+        )
+        .await
+        .unwrap();
+
+        let handle = runtime.handle();
+        let snap = handle.snapshot();
+        assert_eq!(snap.appearance.glass_transparency, 65);
+        assert_eq!(snap.appearance.language, "ko");
+        assert!((snap.settings.gain - 2.0).abs() < 1e-6);
+        assert!((snap.settings.noise_gate_db - (-40.0)).abs() < 0.05);
+        assert_eq!(snap.settings.latency_threshold_ms, 220);
+        assert_eq!(handle.translate("settings.title"), "설정");
+
+        runtime.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_store_update_and_save_updates_live_core_and_persists() {
+        use crate::core::config::{
+            resolve_core_config, CliOverrides, ConfigStore, PersistentConfigPatch,
+        };
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "quicmic-rt-update-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.yaml");
+        let store = ConfigStore::new(path);
+        let initial = store.load_or_default().unwrap().config;
+
+        let overrides = CliOverrides {
+            port: Some(0),
+            ip: Some("127.0.0.1".to_string()),
+            pin: Some("123456".to_string()),
+            no_update_check: true,
+            ..Default::default()
+        };
+        let cfg = resolve_core_config(&initial, &overrides, None).unwrap();
+
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let runtime = CoreRuntime::start_with_audio(
+            cfg,
+            mock_audio_starter(init_count, shutdown_called, false),
+        )
+        .await
+        .unwrap();
+        let handle = runtime.handle();
+        let mut events = handle.subscribe_events();
+
+        let updated = store
+            .update_and_save(
+                &initial,
+                &PersistentConfigPatch {
+                    glass_transparency: Some(85),
+                    language: Some("ko".to_string()),
+                    gain: Some(1.75),
+                    latency_threshold_ms: Some(180),
+                    ..Default::default()
+                },
+                Some(&handle),
+            )
+            .unwrap();
+
+        assert!(!updated.restart_required);
+        assert_eq!(handle.appearance().glass_transparency, 85);
+        assert_eq!(handle.language(), "ko");
+        assert_eq!(handle.translate("settings.title"), "설정");
+        assert!((handle.snapshot().settings.gain - 1.75).abs() < 1e-6);
+        assert_eq!(handle.snapshot().settings.latency_threshold_ms, 180);
+
+        let mut saw_lang = false;
+        let mut saw_settings = false;
+        while let Ok(ev) = events.try_recv() {
+            match ev {
+                CoreEvent::LanguageChanged { language } if language == "ko" => saw_lang = true,
+                CoreEvent::SettingsChanged { settings } if settings.latency_threshold_ms == 180 => {
+                    saw_settings = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_lang, "expected LanguageChanged event");
+        assert!(saw_settings, "expected SettingsChanged event");
+
+        // Reload directly from disk to verify persistence.
+        let reloaded = store.load_or_default().unwrap();
+        assert_eq!(reloaded.config, updated.config);
+
+        runtime.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn language_preference_survives_core_restart() {
+        use crate::core::config::{
+            resolve_core_config, CliOverrides, ConfigStore, PersistentConfigPatch,
+        };
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "quicmic-rt-restart-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.yaml");
+        let store = ConfigStore::new(path);
+        let initial = store.load_or_default().unwrap().config;
+
+        let overrides = CliOverrides {
+            port: Some(0),
+            ip: Some("127.0.0.1".to_string()),
+            pin: Some("123456".to_string()),
+            no_update_check: true,
+            ..Default::default()
+        };
+
+        // First run: start with English, switch to Korean and persist, then shut down.
+        let rt1 = CoreRuntime::start_with_audio(
+            resolve_core_config(&initial, &overrides, None).unwrap(),
+            mock_audio_starter(
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rt1.handle().language(), "en");
+        store
+            .update_and_save(
+                &initial,
+                &PersistentConfigPatch {
+                    language: Some("ko".to_string()),
+                    ..Default::default()
+                },
+                Some(&rt1.handle()),
+            )
+            .unwrap();
+        rt1.shutdown().await.unwrap();
+
+        // Second run: reload from disk without CLI language override -> starts in Korean.
+        let reloaded = store.load_or_default().unwrap().config;
+        let rt2 = CoreRuntime::start_with_audio(
+            resolve_core_config(&reloaded, &overrides, None).unwrap(),
+            mock_audio_starter(
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rt2.handle().language(), "ko");
+        assert_eq!(rt2.handle().translate("settings.title"), "설정");
+        rt2.shutdown().await.unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

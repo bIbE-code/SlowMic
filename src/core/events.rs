@@ -6,6 +6,8 @@
 
 use serde::Serialize;
 
+use super::config::AppearanceConfig;
+
 /// High-level lifecycle state of a running QuicMic Core instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +144,7 @@ pub struct CoreSnapshot {
     pub audio_device_ok: bool,
     pub source_sample_rate: u32,
     pub settings: CoreSettings,
+    pub appearance: AppearanceConfig,
     pub stats: CoreStats,
     pub audio_level: AudioLevel,
     pub update_available: Option<UpdateInfo>,
@@ -170,6 +173,12 @@ pub enum CoreEvent {
     },
     SettingsChanged {
         settings: CoreSettings,
+    },
+    AppearanceChanged {
+        appearance: AppearanceConfig,
+    },
+    LanguageChanged {
+        language: String,
     },
     AudioDeviceStatusChanged {
         ok: bool,

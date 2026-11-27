@@ -1,0 +1,11 @@
+{
+  "devices.available_header": "사용 가능한 오디오 출력 장치:",
+  "devices.none_found": "사용 가능한 오디오 출력 장치가 없습니다.",
+  "devices.default": "플랫폼 기본값",
+  "status.device_ok": "오디오 출력 장치 준비됨",
+  "status.device_unavailable": "오디오 출력 장치를 사용할 수 없습니다; 복구 대기 중",
+  "settings.device": "출력 장치",
+  "settings.noise_gate": "노이즈 게이트",
+  "settings.gain": "게인",
+  "settings.latency_threshold": "지연 복구 임계값"
+}

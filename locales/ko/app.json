@@ -1,0 +1,13 @@
+{
+  "name": "QuicMic",
+  "tagline": "무선 LAN 마이크 서버",
+  "status.running": "서버 실행 중",
+  "status.shutting_down": "서버 종료 중...",
+  "status.stopped": "서버 중지됨",
+  "tray.show_ui": "QuicMic 표시",
+  "tray.hide_ui": "UI 숨기기",
+  "tray.exit_server": "서버 종료",
+  "banner.url_label": "URL",
+  "banner.pin_label": "페어링 PIN",
+  "banner.cert_label": "인증서 SHA-256"
+}

@@ -1,0 +1,8 @@
+{
+  "settings.port": "서버 포트",
+  "settings.bind_ip": "바인딩 IP 주소",
+  "settings.bind_ip_auto": "LAN IP 자동 감지",
+  "settings.update_check": "시작 시 업데이트 확인",
+  "status.lan_ip": "LAN IP: {ip}",
+  "status.port": "포트: {port}"
+}

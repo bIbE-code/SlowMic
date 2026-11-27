@@ -1,0 +1,13 @@
+{
+  "ok": "OK",
+  "cancel": "Cancel",
+  "save": "Save",
+  "reset": "Reset",
+  "close": "Close",
+  "enabled": "Enabled",
+  "disabled": "Disabled",
+  "off": "Off",
+  "on": "On",
+  "unknown": "Unknown",
+  "restart_required": "Restart required to apply this change."
+}

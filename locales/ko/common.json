@@ -1,0 +1,13 @@
+{
+  "ok": "확인",
+  "cancel": "취소",
+  "save": "저장",
+  "reset": "초기화",
+  "close": "닫기",
+  "enabled": "사용함",
+  "disabled": "사용 안 함",
+  "off": "끔",
+  "on": "켬",
+  "unknown": "알 수 없음",
+  "restart_required": "이 변경사항을 적용하려면 재시작해야 합니다."
+}

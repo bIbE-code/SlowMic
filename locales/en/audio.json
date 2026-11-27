@@ -1,0 +1,11 @@
+{
+  "devices.available_header": "Available audio output devices:",
+  "devices.none_found": "No audio output devices found.",
+  "devices.default": "Platform default",
+  "status.device_ok": "Audio output device ready",
+  "status.device_unavailable": "Audio output device unavailable; waiting to recover",
+  "settings.device": "Output Device",
+  "settings.noise_gate": "Noise Gate",
+  "settings.gain": "Gain",
+  "settings.latency_threshold": "Latency Recovery"
+}
