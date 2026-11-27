@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE.md"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-  <a href="https://github.com/Fix3dll/QuicMic/releases"><img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey"></a>
+  <a href="https://github.com/Fix3dll/QuicMic/releases"><img alt="Platforms: Windows, macOS" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-lightgrey"></a>
   <a href="https://www.rust-lang.org"><img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-orange"></a>
 </p>
 
@@ -61,60 +61,13 @@ QuicMic outputs to a virtual device. Install one and (optionally) pass its name 
 
 </details>
 
-<details>
-<summary><b>Linux</b> — PipeWire / PulseAudio null sink</summary>
-
-1. Create the virtual microphone sink and map it to ALSA under QuicMic's default device name (**`VirtualQuicMic`**):
-
-   ```bash
-   # 1. Create the virtual sink (works on both PipeWire and PulseAudio)
-   pactl load-module module-null-sink sink_name=VirtualQuicMic sink_properties=device.description=VirtualQuicMic
-
-   # 2. Expose it to ALSA/QuicMic (automatically selects PipeWire or PulseAudio)
-   if [ -f /usr/lib/*/alsa-lib/libasound_module_pcm_pipewire.so ] || [ -f /usr/lib/alsa-lib/libasound_module_pcm_pipewire.so ]; then
-       TYPE="pipewire"
-       TARGET='playback_node "VirtualQuicMic"'
-   else
-       TYPE="pulse"
-       TARGET='device "VirtualQuicMic"'
-   fi
-
-   cat << EOF > ~/.asoundrc
-   pcm.VirtualQuicMic {
-       type $TYPE
-       $TARGET
-       hint {
-           show on
-           description "VirtualQuicMic"
-       }
-   }
-   EOF
-   ```
-
-2. In your target app (Discord, Zoom, etc.), select **`Monitor of VirtualQuicMic`** (or `VirtualQuicMic`) as your microphone.
-
-3. **Persistence across reboots (optional):** The `~/.asoundrc` file persists across reboots, but the virtual sink lives in memory. To recreate it automatically whenever you log in, add it to your desktop's **Startup Applications**, or run:
-
-   ```bash
-   mkdir -p ~/.config/autostart && cat << 'EOF' > ~/.config/autostart/virtual-quicmic.desktop
-   [Desktop Entry]
-   Type=Application
-   Name=VirtualQuicMic Sink
-   Comment=Virtual microphone sink for QuicMic
-   Exec=pactl load-module module-null-sink sink_name=VirtualQuicMic sink_properties=device.description=VirtualQuicMic
-   Terminal=false
-   EOF
-   ```
-
-</details>
-
 ---
 
 ## ⬇️ Installation
 
 ### Download a release
 
-Grab the latest binary for your platform (Windows/Linux/macOS, x86_64 and arm64) from the [**Releases**](https://github.com/Fix3dll/QuicMic/releases) page, extract it (`.zip` on Windows, `.tar.xz` on Linux/macOS), and run it from a terminal.
+Grab the latest binary for your platform (Windows and macOS, x86_64 and arm64) from the [**Releases**](https://github.com/Fix3dll/QuicMic/releases) page, extract it (`.zip` on Windows, `.tar.xz` on macOS), and run it from a terminal.
 
 > **Unsigned binaries.** The release builds are not code-signed, so the OS may warn on first run:
 > - **Windows (SmartScreen):** click **More info → Run anyway**.
@@ -200,7 +153,7 @@ Run `quicmic -h` for the full list. The main options:
 | Option | Default | Description |
 | --- | --- | --- |
 | `-p, --port <PORT>` | `8443` | Port used for **both** HTTPS (TCP) and WebTransport (UDP). Also via `QUICMIC_PORT`. |
-| `-d, --device <NAME>` | platform default | Output device, matched as a case-insensitive substring. Defaults: `CABLE Input` (Windows), `BlackHole` (macOS), `VirtualQuicMic` (Linux). Also via `QUICMIC_DEVICE`. |
+| `-d, --device <NAME>` | platform default | Output device, matched as a case-insensitive substring. Defaults: `CABLE Input` (Windows), `BlackHole` (macOS). Also via `QUICMIC_DEVICE`. |
 | `--list-devices` | — | List available audio output devices and exit. |
 | `--ip <IP>` | auto-detected | Override the auto-detected LAN IP address. |
 | `--pin <PIN>` | random | Use a fixed pairing PIN instead of a random 6-digit one. |
@@ -300,14 +253,8 @@ Usually Wi-Fi congestion. Prefer a **5 GHz** network, move closer to the router,
 **Audio is echoing or playing through PC speakers / TV**
 
 A virtual microphone should stay completely silent on your physical speakers:
-- **Linux:** Do not run with `--device default` or `--device pulse` (which routes audio to your active physical speakers/TV). Complete the `~/.asoundrc` step from the setup guide above so audio is isolated inside the virtual sink.
 - **Windows:** In Windows Sound Settings, open properties for `CABLE Output` (Recording tab) and ensure **"Listen to this device"** is unchecked.
-
-**Linux: ALSA error / `libasound_module_pcm_*.so` not found**
-
-QuicMic outputs via ALSA (`cpal`). If your minimal or custom distro lacks the ALSA bridge plugin for your sound server, install it:
-- **PipeWire:** `pipewire-alsa` (pre-installed on most modern distros).
-- **PulseAudio:** `libasound2-plugins` (Debian/Ubuntu/Mint), `alsa-plugins-pulseaudio` (Fedora), or `pulseaudio-alsa` (Arch).
+- **macOS:** Ensure QuicMic is targeting `BlackHole` (not your physical speakers) and that your target app is not monitoring the input back to your speakers.
 
 ---
 
@@ -337,7 +284,7 @@ cargo clippy --all-targets -- -D warnings # lints
 cargo test                                # unit + HTTP integration tests
 ```
 
-CI runs formatting on Linux and clippy + tests across **Linux, Windows, and macOS** (docs-only changes — markdown, images — skip CI). For a deep dive into the architecture, audio pipeline, and design guardrails, see [`AGENTS.md`](AGENTS.md).
+CI runs formatting and web client JS checks, plus clippy + tests across **Windows and macOS** (docs-only changes — markdown, images — skip CI). For a deep dive into the architecture, audio pipeline, and design guardrails, see [`AGENTS.md`](AGENTS.md).
 
 ---
 
