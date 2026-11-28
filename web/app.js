@@ -67,7 +67,8 @@ const UNHEALTHY_GRACE_MS = 5000;
 const INTERRUPTION_WARN_DELAY_MS = 700;
 
 // Stats
-let packetsSent = 0;
+let packetsInWindow = 0;
+let lastPacketRateAt = 0;
 let startTime = 0;
 let healthCheckTicks = 0;
 let ecoHealthTicks = 0;     // Eco Mode low-frequency liveness counter.
@@ -808,7 +809,8 @@ async function startStreaming() {
         isMuted = false;
         isReconnecting = false;
         sequenceNumber = 0;
-        packetsSent = 0;
+        packetsInWindow = 0;
+        lastPacketRateAt = performance.now();
         startTime = Date.now();
         reconnectAttempts = 0;
         wtFallbackNotified = false;
@@ -892,6 +894,9 @@ function stopStreaming() {
     micHint.textContent = 'Tap to start streaming';
     setConnected(false);
     transportType = 'none';
+    packetsInWindow = 0;
+    lastPacketRateAt = 0;
+    statPackets.textContent = '0';
     if (isPowerSaveActive) {
         togglePowerSave();
     }
@@ -1714,7 +1719,7 @@ function sendAudioPacket(packet) {
             const writer = datagramWriter;
             // WebTransport: unreliable datagram.
             writer.write(new Uint8Array(packet)).then(() => {
-                packetsSent++;
+                packetsInWindow++;
             }).catch((err) => {
                 // The transport is going away. Drop the writer so the worklet
                 // stops flooding doomed writes, and recover once.
@@ -1727,7 +1732,7 @@ function sendAudioPacket(packet) {
         } else if (ws && ws.readyState === WebSocket.OPEN) {
             // WebSocket: reliable binary frame.
             ws.send(packet);
-            packetsSent++;
+            packetsInWindow++;
         }
     } catch (e) {
         // Silently drop — acceptable for real-time audio.
@@ -1767,6 +1772,8 @@ function updateStats() {
     // detected behind the black overlay. On iOS Safari the WebTransport close
     // event surfaces seconds late, so this HTTP check is the reliable signal.
     if (isPowerSaveActive) {
+        packetsInWindow = 0;
+        lastPacketRateAt = performance.now();
         if (isStreaming || sessionToken) {
             ecoHealthTicks++;
             if (ecoHealthTicks >= 3) {
@@ -1779,7 +1786,19 @@ function updateStats() {
     ecoHealthTicks = 0;
 
     statTransport.textContent = transportType;
-    statPackets.textContent = packetsSent.toLocaleString();
+
+    if (isStreaming) {
+        const now = performance.now();
+        const elapsedSec = lastPacketRateAt > 0 ? (now - lastPacketRateAt) / 1000 : 1;
+        const pps = elapsedSec > 0 ? Math.round(packetsInWindow / elapsedSec) : 0;
+        packetsInWindow = 0;
+        lastPacketRateAt = now;
+        statPackets.textContent = pps.toLocaleString();
+    } else {
+        packetsInWindow = 0;
+        lastPacketRateAt = 0;
+        statPackets.textContent = '0';
+    }
 
     if (isStreaming && startTime > 0) {
         const elapsed = Math.floor((Date.now() - startTime) / 1000);

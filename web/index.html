@@ -58,7 +58,9 @@
         </div>
 
         <div class="toolbar">
-            <button id="power-save-btn" class="tool-btn">🔋 Eco</button>
+            <button id="power-save-btn" class="tool-btn"
+                data-tooltip="Blacks out the screen and pauses live stats to save battery while keeping microphone streaming active."
+                aria-description="Blacks out the screen and pauses live stats to save battery while keeping microphone streaming active.">🔋 Eco</button>
             <button id="settings-btn" class="tool-btn">⚙️ Settings</button>
         </div>
 
@@ -135,7 +137,7 @@
                 <span id="stat-buffer" class="stat-value">—</span>
             </div>
             <div class="stat">
-                <span class="stat-label">Packets</span>
+                <span class="stat-label">Packets/s</span>
                 <span id="stat-packets" class="stat-value">0</span>
             </div>
             <div class="stat">
