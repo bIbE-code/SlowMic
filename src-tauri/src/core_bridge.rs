@@ -92,6 +92,7 @@ pub(crate) trait ShellEventSink: Send + Sync {
     fn emit_status_changed(&self, snapshot: &DesktopSnapshotResponse);
     fn emit_resync(&self);
     fn on_language_changed(&self, language: &str);
+    fn on_appearance_changed(&self, _transparency: u8) {}
 }
 
 struct NoopEventSink;
@@ -546,6 +547,7 @@ impl CoreController {
 
         let current = self.persisted_config.read().clone();
         let prev_lang = current.appearance.language.clone();
+        let prev_transparency = current.appearance.glass_transparency;
         let live_handle = self.handle.read().clone();
 
         let result = store
@@ -561,6 +563,11 @@ impl CoreController {
                 .set_language(&result.config.appearance.language);
             let sink = self.sink.read().clone();
             sink.on_language_changed(&result.config.appearance.language);
+        }
+
+        if result.config.appearance.glass_transparency != prev_transparency {
+            let sink = self.sink.read().clone();
+            sink.on_appearance_changed(result.config.appearance.glass_transparency);
         }
 
         Ok(result)

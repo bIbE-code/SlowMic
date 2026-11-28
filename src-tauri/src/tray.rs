@@ -1,19 +1,21 @@
 //! Dynamic system tray controller for Direction B desktop lifecycle.
 //!
-//! Keeps tray menu labels synchronized with the active language (`en`/`ko`)
-//! and updates server Start/Stop/Restart availability as `CoreController`
-//! transitions between states.
+//! Keeps tray menu labels synchronized with the active language (`en`/`ko`),
+//! updates server Start/Stop/Restart availability as `CoreController`
+//! transitions between states, tracks tray coordinates for `tauri-plugin-positioner`,
+//! and toggles the anchored popover / floating window on left-click while
+//! reserving right-click for the context menu.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
-#[cfg(target_os = "windows")]
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::AppHandle;
+use tauri::Wry;
 use tracing::warn;
 
+use crate::appearance;
 use crate::core_bridge::{CoreController, DesktopCoreStatus};
 use crate::trigger_safe_app_exit;
 
@@ -91,6 +93,7 @@ impl TrayController {
 pub(crate) fn setup_tray(
     app: &AppHandle,
     controller: &Arc<CoreController>,
+    last_resign_ms: Arc<AtomicU64>,
 ) -> tauri::Result<Arc<TrayController>> {
     let show_item = MenuItem::with_id(
         app,
@@ -154,7 +157,8 @@ pub(crate) fn setup_tray(
 
     let mut builder = TrayIconBuilder::with_id("quicmic-tray")
         .menu(&menu)
-        .tooltip("QuicMic");
+        .tooltip("QuicMic")
+        .show_menu_on_left_click(false);
 
     if let Some(icon) = app.default_window_icon().cloned() {
         builder = builder.icon(icon);
@@ -162,18 +166,14 @@ pub(crate) fn setup_tray(
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.show_menu_on_left_click(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.show_menu_on_left_click(false);
+        builder = builder.icon_as_template(false);
     }
 
     let menu_core = Arc::clone(controller);
     let menu_tray = Arc::clone(&tray_controller);
     builder = builder.on_menu_event(move |app, event| match event.id.as_ref() {
-        MENU_SHOW_WINDOW => show_main_window(app, &menu_core),
-        MENU_HIDE_WINDOW => hide_main_window(app, &menu_core),
+        MENU_SHOW_WINDOW => appearance::show_popover_window(app, &menu_core),
+        MENU_HIDE_WINDOW => appearance::hide_popover_window(app, &menu_core),
         MENU_TOGGLE_SERVER => {
             let ctrl = Arc::clone(&menu_core);
             if menu_tray.server_is_running.load(Ordering::SeqCst) {
@@ -200,37 +200,20 @@ pub(crate) fn setup_tray(
         _ => {}
     });
 
-    #[cfg(target_os = "windows")]
-    {
-        let click_core = Arc::clone(controller);
-        builder = builder.on_tray_icon_event(move |tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle(), &click_core);
-            }
-        });
-    }
+    let click_core = Arc::clone(controller);
+    builder = builder.on_tray_icon_event(move |tray, event| {
+        tauri_plugin_positioner::on_tray_event(tray.app_handle(), &event);
+
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            appearance::toggle_popover_window(tray.app_handle(), &click_core, &last_resign_ms);
+        }
+    });
 
     builder.build(app)?;
     Ok(tray_controller)
-}
-
-fn show_main_window(app: &AppHandle, controller: &CoreController) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        controller.set_window_visible(true);
-    }
-}
-
-fn hide_main_window(app: &AppHandle, controller: &CoreController) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
-    controller.set_window_visible(false);
 }

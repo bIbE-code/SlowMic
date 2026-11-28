@@ -4,6 +4,9 @@
   "description": "Minimal desktop window capability for QuicMic",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-hide",
+    "positioner:default"
   ]
 }

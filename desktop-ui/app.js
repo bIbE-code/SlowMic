@@ -3,6 +3,8 @@ const listen = window.__TAURI__?.event?.listen;
 
 const MAX_LOG_ENTRIES = 200;
 const STATS_POLL_INTERVAL_MS = 1000;
+const isMacOS = /mac/i.test(navigator.platform || navigator.userAgent || '');
+const MAX_GLASS_TRANSPARENCY = isMacOS ? 90 : 100;
 
 const RESTART_FIELD_KEYS = {
   audio_device: 'settings.field.audio_device',
@@ -29,6 +31,7 @@ const state = {
   logsClearedBelowId: 0,
   statsTimer: null,
   feedbackTimer: null,
+  glassPreviewTimer: null,
 };
 
 const els = {
@@ -37,6 +40,7 @@ const els = {
   coreStatus: document.getElementById('core-status'),
   btnLangEn: document.getElementById('btn-lang-en'),
   btnLangKo: document.getElementById('btn-lang-ko'),
+  btnHideWindow: document.getElementById('btn-hide-window'),
   btnPrimaryPower: document.getElementById('btn-primary-power'),
   btnRestart: document.getElementById('btn-restart'),
   restartBanner: document.getElementById('restart-banner'),
@@ -150,6 +154,53 @@ function showFeedback(message, isError = false) {
   }, 2600);
 }
 
+function clampTransparency(transparency) {
+  return Math.max(0, Math.min(MAX_GLASS_TRANSPARENCY, Math.round(Number(transparency) || 0)));
+}
+
+function applyGlassCss(transparency) {
+  const pct = clampTransparency(transparency);
+  const tNorm = pct / 100;
+  let shellAlpha;
+  let cardAlpha;
+  let altAlpha;
+  let borderAlpha;
+  let logAlpha;
+
+  if (isMacOS) {
+    // Keep the outer Liquid Glass shell translucent up to 90% while making
+    // nested cards and inner boxes substantially more opaque for contrast.
+    shellAlpha = pct === 0 ? 1.0 : Math.max(0.14, 0.94 - tNorm * 0.82);
+    cardAlpha = pct === 0 ? 0.98 : Math.max(0.56, 0.95 - tNorm * 0.42);
+    altAlpha = pct === 0 ? 0.98 : Math.max(0.68, 0.95 - tNorm * 0.30);
+    borderAlpha = 0.14 + tNorm * 0.1;
+    logAlpha = pct === 0 ? 0.98 : Math.max(0.70, 0.95 - tNorm * 0.28);
+  } else {
+    // Windows: 0% -> opaque dark tint; 100% -> cleared glass with crisp borders.
+    shellAlpha = pct === 0 ? 1.0 : pct >= 100 ? 0.04 : Math.max(0.1, 0.94 - tNorm * 0.84);
+    cardAlpha = pct === 0 ? 0.98 : pct >= 100 ? 0.14 : Math.max(0.18, 0.86 - tNorm * 0.68);
+    altAlpha = pct === 0 ? 0.95 : pct >= 100 ? 0.16 : Math.max(0.18, 0.78 - tNorm * 0.6);
+    borderAlpha = pct >= 100 ? 0.24 : 0.12 + tNorm * 0.1;
+    logAlpha = pct === 0 ? 0.96 : pct >= 100 ? 0.2 : Math.max(0.24, 0.82 - tNorm * 0.58);
+  }
+
+  const root = document.documentElement.style;
+  root.setProperty('--glass-bg-alpha', shellAlpha.toFixed(3));
+  root.setProperty('--card-bg-alpha', cardAlpha.toFixed(3));
+  root.setProperty('--card-alt-alpha', altAlpha.toFixed(3));
+  root.setProperty('--glass-border-alpha', borderAlpha.toFixed(3));
+  root.setProperty('--log-bg-alpha', logAlpha.toFixed(3));
+}
+
+function scheduleNativeGlassPreview(transparency) {
+  if (!invoke) return;
+  const pct = clampTransparency(transparency);
+  clearTimeout(state.glassPreviewTimer);
+  state.glassPreviewTimer = setTimeout(() => {
+    void invoke('preview_glass_transparency', { transparency: pct });
+  }, 45);
+}
+
 function setActiveTab(tabName) {
   state.activeTab = tabName;
   for (const btn of els.tabButtons) {
@@ -170,6 +221,9 @@ function applyTranslations() {
 
   els.btnLangEn.classList.toggle('active', state.language === 'en');
   els.btnLangKo.classList.toggle('active', state.language === 'ko');
+  const hideLabel = t('app.tray.hide_ui', 'Hide UI');
+  els.btnHideWindow.title = hideLabel;
+  els.btnHideWindow.setAttribute('aria-label', hideLabel);
 
   const tabsByKey = {
     connection: t('app.tabs.connection', 'Connection'),
@@ -500,8 +554,9 @@ function renderDeviceSelect(selectedValue) {
 
 function populateSettingsForm(config) {
   if (!config) return;
+  const effectiveTransparency = clampTransparency(config.appearance.glass_transparency);
   els.inputLanguage.value = config.appearance.language;
-  els.inputTransparency.value = String(config.appearance.glass_transparency);
+  els.inputTransparency.value = String(effectiveTransparency);
   renderDeviceSelect(config.audio.device || '');
   els.inputNoiseGate.value = String(Math.round(config.audio.noise_gate_db));
   els.inputGain.value = Number(config.audio.gain).toFixed(2);
@@ -510,6 +565,7 @@ function populateSettingsForm(config) {
   els.inputBindIp.value = config.network.bind_ip || '';
   els.inputUpdateCheck.checked = Boolean(config.network.enable_update_check);
   state.settingsDirty = false;
+  applyGlassCss(effectiveTransparency);
   updateSettingsReadouts();
 }
 
@@ -742,6 +798,7 @@ function handleCoreEvent(event) {
     case 'appearance_changed':
       if (state.config && event.appearance) {
         state.config.appearance = { ...event.appearance };
+        applyGlassCss(event.appearance.glass_transparency);
         if (!state.settingsDirty) {
           populateSettingsForm(state.config);
         }
@@ -802,6 +859,11 @@ function wireEvents() {
   els.btnLangKo.addEventListener('click', () => {
     void switchLanguage('ko');
   });
+  els.btnHideWindow.addEventListener('click', () => {
+    if (invoke) {
+      void invoke('hide_window');
+    }
+  });
 
   els.btnPrimaryPower.addEventListener('click', () => {
     const running = state.coreState.status === 'running';
@@ -833,12 +895,14 @@ function wireEvents() {
     void switchLanguage(els.inputLanguage.value);
   });
 
-  for (const input of [
-    els.inputTransparency,
-    els.inputNoiseGate,
-    els.inputGain,
-    els.inputLatency,
-  ]) {
+  els.inputTransparency.addEventListener('input', () => {
+    state.settingsDirty = true;
+    applyGlassCss(els.inputTransparency.value);
+    scheduleNativeGlassPreview(els.inputTransparency.value);
+    updateSettingsReadouts();
+  });
+
+  for (const input of [els.inputNoiseGate, els.inputGain, els.inputLatency]) {
     input.addEventListener('input', () => {
       state.settingsDirty = true;
       updateSettingsReadouts();
@@ -858,6 +922,7 @@ function wireEvents() {
   els.btnSettingsReset.addEventListener('click', () => {
     if (state.config) {
       populateSettingsForm(state.config);
+      scheduleNativeGlassPreview(state.config.appearance.glass_transparency);
       showFeedback('');
     }
   });
@@ -876,7 +941,7 @@ function wireEvents() {
     const bindIpVal = els.inputBindIp.value.trim();
 
     const patch = {
-      glass_transparency: Number(els.inputTransparency.value),
+      glass_transparency: clampTransparency(els.inputTransparency.value),
       language: els.inputLanguage.value,
       device: deviceRaw.trim().length > 0 ? deviceRaw : null,
       noise_gate_db: Number(els.inputNoiseGate.value),
@@ -938,6 +1003,10 @@ function wireEvents() {
 }
 
 async function init() {
+  if (isMacOS) {
+    document.documentElement.classList.add('platform-macos');
+    els.inputTransparency.max = String(MAX_GLASS_TRANSPARENCY);
+  }
   wireEvents();
 
   if (!invoke) {

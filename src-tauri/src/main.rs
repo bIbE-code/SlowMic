@@ -1,19 +1,22 @@
-//! Single-process Tauri 2 desktop entry point for QuicMic (Direction B).
+//! Single-process Tauri 2 desktop entry point for QuicMic (Direction B + Phase 3 UX).
 //!
 //! Runs Core on Tauri's Tokio-compatible async runtime inside the same process,
-//! lets Core be started/stopped/restarted independently of window visibility,
-//! and ensures full asynchronous Core shutdown completes before process exit.
+//! presents a translucent glassmorphic popover (macOS menu bar accessory `NSPanel`)
+//! or frameless floating window (Windows), and ensures full asynchronous Core
+//! shutdown completes before process exit.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appearance;
 mod commands;
 mod core_bridge;
 mod tray;
 
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 
 use quicmic::core::{CoreEvent, CoreLifecycle, CoreLogBuffer};
-use tauri::{AppHandle, Emitter, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tracing::warn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -71,6 +74,12 @@ impl ShellEventSink for TauriShellSink {
             self.tray.sync_language(&ctrl);
         }
     }
+
+    fn on_appearance_changed(&self, transparency: u8) {
+        if let Some(window) = self.app.get_webview_window("main") {
+            appearance::apply_glass_transparency(&window, transparency);
+        }
+    }
 }
 
 /// Begin an asynchronous, non-blocking graceful Core shutdown and exit the
@@ -110,7 +119,12 @@ fn main() {
     let window_controller = Arc::clone(&controller);
     let run_controller = Arc::clone(&controller);
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default().plugin(tauri_plugin_positioner::init());
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    let app = builder
         .manage(controller)
         .invoke_handler(tauri::generate_handler![
             commands::start_core,
@@ -126,9 +140,31 @@ fn main() {
             commands::update_config,
             commands::get_i18n_bundle,
             commands::set_vu_active,
+            commands::preview_glass_transparency,
+            commands::hide_window,
         ])
         .setup(move |app| {
-            let tray = tray::setup_tray(app.handle(), &setup_controller)?;
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let last_resign_ms = Arc::new(AtomicU64::new(0));
+            let tray =
+                tray::setup_tray(app.handle(), &setup_controller, Arc::clone(&last_resign_ms))?;
+
+            if let Some(main_window) = app.get_webview_window("main") {
+                let initial_transparency = setup_controller
+                    .persisted_config()
+                    .appearance
+                    .glass_transparency;
+                appearance::setup_native_window(
+                    app.handle(),
+                    &main_window,
+                    &setup_controller,
+                    last_resign_ms,
+                    initial_transparency,
+                );
+            }
+
             let sink = Arc::new(TauriShellSink {
                 app: app.handle().clone(),
                 tray,
@@ -147,8 +183,7 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // Closing the desktop window hides it to the tray so streaming continues.
                 api.prevent_close();
-                let _ = window.hide();
-                window_controller.set_window_visible(false);
+                appearance::hide_popover_window(window.app_handle(), &window_controller);
             }
         })
         .build(tauri::generate_context!())

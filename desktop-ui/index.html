@@ -8,17 +8,20 @@
 </head>
 <body>
   <div class="shell">
-    <header class="header">
-      <div class="title-group">
-        <div class="title-row">
-          <h1 id="app-title">QuicMic</h1>
+    <header class="header" data-tauri-drag-region>
+      <div class="title-group" data-tauri-drag-region>
+        <div class="title-row" data-tauri-drag-region>
+          <h1 id="app-title" data-tauri-drag-region>QuicMic</h1>
           <span id="core-status" class="badge badge-neutral">Starting</span>
         </div>
-        <p id="app-tagline" class="muted">Wireless LAN Microphone Server</p>
+        <p id="app-tagline" class="muted" data-tauri-drag-region>Wireless LAN Microphone Server</p>
       </div>
-      <div class="lang-switch" role="group" aria-label="Language">
-        <button id="btn-lang-en" type="button" class="lang-btn" data-lang="en">EN</button>
-        <button id="btn-lang-ko" type="button" class="lang-btn" data-lang="ko">KO</button>
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="btn-lang-en" type="button" class="lang-btn" data-lang="en">EN</button>
+          <button id="btn-lang-ko" type="button" class="lang-btn" data-lang="ko">KO</button>
+        </div>
+        <button id="btn-hide-window" type="button" class="icon-btn" title="Hide UI" aria-label="Hide UI">×</button>
       </div>
     </header>
 
@@ -125,29 +128,6 @@
       <section id="panel-settings" class="panel hidden" role="tabpanel">
         <form id="settings-form" class="settings-form">
           <div class="card">
-            <h2 id="heading-appearance" class="section-title">Appearance</h2>
-
-            <div class="field">
-              <div class="field-header">
-                <label id="label-set-language" for="input-language">Language</label>
-              </div>
-              <select id="input-language" class="input">
-                <option value="en">English (en)</option>
-                <option value="ko">한국어 (ko)</option>
-              </select>
-            </div>
-
-            <div class="field">
-              <div class="field-header">
-                <label id="label-set-transparency" for="input-transparency">Glass Transparency</label>
-                <span id="val-set-transparency" class="mono readout">30%</span>
-              </div>
-              <input id="input-transparency" type="range" min="0" max="100" step="1">
-              <p id="hint-transparency" class="field-hint">0% is fully opaque, 100% is fully transparent.</p>
-            </div>
-          </div>
-
-          <div class="card">
             <h2 id="heading-audio" class="section-title">Audio</h2>
 
             <div class="field">
@@ -204,6 +184,29 @@
               <input id="input-update-check" type="checkbox">
               <span id="label-set-update-check">Check for Updates on Startup</span>
             </label>
+          </div>
+
+          <div class="card">
+            <h2 id="heading-appearance" class="section-title">Appearance</h2>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-language" for="input-language">Language</label>
+              </div>
+              <select id="input-language" class="input">
+                <option value="en">English (en)</option>
+                <option value="ko">한국어 (ko)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-transparency" for="input-transparency">Glass Transparency</label>
+                <span id="val-set-transparency" class="mono readout">30%</span>
+              </div>
+              <input id="input-transparency" type="range" min="0" max="100" step="1">
+              <p id="hint-transparency" class="field-hint">0% is fully opaque, 100% is fully transparent.</p>
+            </div>
           </div>
 
           <div class="settings-footer">

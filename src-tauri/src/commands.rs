@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use quicmic::core::{ConfigUpdateResult, CoreLogEntry, PersistentConfig, PersistentConfigPatch};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 
+use crate::appearance;
 use crate::core_bridge::{CoreController, DesktopSnapshotResponse, I18nBundleResponse};
 use crate::trigger_safe_app_exit;
 
@@ -93,4 +94,14 @@ pub(crate) fn get_i18n_bundle(
 #[tauri::command]
 pub(crate) fn set_vu_active(controller: State<'_, Arc<CoreController>>, enabled: bool) {
     controller.set_window_visible(enabled);
+}
+
+#[tauri::command]
+pub(crate) fn preview_glass_transparency(window: WebviewWindow, transparency: u8) {
+    appearance::apply_glass_transparency(&window, transparency);
+}
+
+#[tauri::command]
+pub(crate) fn hide_window(app: AppHandle, controller: State<'_, Arc<CoreController>>) {
+    appearance::hide_popover_window(&app, &controller);
 }
