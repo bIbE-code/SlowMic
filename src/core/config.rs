@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tracing::warn;
 
 use crate::{audio, server};
@@ -143,18 +143,31 @@ impl Default for PersistentConfig {
     }
 }
 
+/// Deserialize an `Option<Option<T>>` field so JSON `null` becomes `Some(None)`
+/// (explicitly clear/reset), while an omitted field remains `None` (unchanged).
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Partial update patch suitable for future Tauri settings commands.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct PersistentConfigPatch {
     pub glass_transparency: Option<u8>,
     pub language: Option<String>,
     /// `None` = unchanged, `Some(None)` = reset to platform default, `Some(Some(name))` = set explicit device.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub device: Option<Option<String>>,
     pub noise_gate_db: Option<f32>,
     pub gain: Option<f32>,
     pub latency_threshold_ms: Option<u32>,
     pub port: Option<u16>,
     /// `None` = unchanged, `Some(None)` = auto-detect LAN IP, `Some(Some(ip))` = bind explicit IP.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub bind_ip: Option<Option<String>>,
     pub enable_update_check: Option<bool>,
 }
@@ -1269,6 +1282,47 @@ network:
                 RestartRequiredField::NetworkPort,
                 RestartRequiredField::NetworkBindIp,
                 RestartRequiredField::UpdateCheck,
+            ]
+        );
+    }
+
+    #[test]
+    fn patch_json_distinguishes_omitted_null_and_value() {
+        let omitted: PersistentConfigPatch = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.device, None);
+        assert_eq!(omitted.bind_ip, None);
+
+        let cleared: PersistentConfigPatch =
+            serde_json::from_str(r#"{"device": null, "bind_ip": null}"#).unwrap();
+        assert_eq!(cleared.device, Some(None));
+        assert_eq!(cleared.bind_ip, Some(None));
+
+        let explicit: PersistentConfigPatch =
+            serde_json::from_str(r#"{"device": "VB-Cable", "bind_ip": "192.168.1.50"}"#).unwrap();
+        assert_eq!(explicit.device, Some(Some("VB-Cable".to_string())));
+        assert_eq!(explicit.bind_ip, Some(Some("192.168.1.50".to_string())));
+
+        let mut current = PersistentConfig::default();
+        current.audio.device = Some("VB-Cable".to_string());
+        current.network.bind_ip = Some("192.168.1.50".to_string());
+
+        let unchanged = current.apply_patch(&omitted).unwrap();
+        assert!(!unchanged.restart_required);
+        assert_eq!(unchanged.config.audio.device.as_deref(), Some("VB-Cable"));
+        assert_eq!(
+            unchanged.config.network.bind_ip.as_deref(),
+            Some("192.168.1.50")
+        );
+
+        let reset = current.apply_patch(&cleared).unwrap();
+        assert!(reset.restart_required);
+        assert_eq!(reset.config.audio.device, None);
+        assert_eq!(reset.config.network.bind_ip, None);
+        assert_eq!(
+            reset.restart_fields,
+            vec![
+                RestartRequiredField::AudioDevice,
+                RestartRequiredField::NetworkBindIp,
             ]
         );
     }
