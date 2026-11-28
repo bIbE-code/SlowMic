@@ -3439,6 +3439,7 @@ name = "quicmic-desktop"
 version = "0.2.5"
 dependencies = [
  "parking_lot",
+ "qrcode",
  "quicmic",
  "serde",
  "serde_json",

@@ -7,5 +7,12 @@
   "appearance.glass_transparency_hint": "0% is fully opaque, 100% is fully transparent.",
   "appearance.language": "Language",
   "saved": "Settings saved.",
-  "restart_notice": "Some changes require restarting QuicMic to take effect."
+  "restart_notice": "Some changes require restarting QuicMic to take effect.",
+  "restart_now": "Restart Server",
+  "restart_fields": "Affected: {fields}",
+  "field.audio_device": "Output Device",
+  "field.network_port": "Server Port",
+  "field.network_bind_ip": "Bind IP",
+  "field.update_check": "Update Check",
+  "network.bind_ip_placeholder": "Blank = auto-detect LAN IP"
 }

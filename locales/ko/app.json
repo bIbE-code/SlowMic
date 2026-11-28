@@ -1,13 +1,25 @@
 {
   "name": "QuicMic",
   "tagline": "무선 LAN 마이크 서버",
+  "status.starting": "서버 시작 중...",
   "status.running": "서버 실행 중",
   "status.shutting_down": "서버 종료 중...",
   "status.stopped": "서버 중지됨",
+  "status.failed": "서버 시작 실패",
   "tray.show_ui": "QuicMic 표시",
   "tray.hide_ui": "UI 숨기기",
+  "tray.start_server": "서버 시작",
+  "tray.stop_server": "서버 중지",
+  "tray.restart_server": "서버 재시작",
   "tray.exit_server": "서버 종료",
+  "tray.exit_app": "QuicMic 종료",
   "banner.url_label": "URL",
   "banner.pin_label": "페어링 PIN",
-  "banner.cert_label": "인증서 SHA-256"
+  "banner.cert_label": "인증서 SHA-256",
+  "tabs.connection": "연결",
+  "tabs.settings": "설정",
+  "tabs.logs": "로그",
+  "logs.empty": "아직 로그가 없습니다.",
+  "logs.count": "{count}개 항목",
+  "update.available": "업데이트 가능: v{version}"
 }

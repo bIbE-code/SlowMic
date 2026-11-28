@@ -3,54 +3,233 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>QuicMic Desktop</title>
+  <title>QuicMic</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main class="shell">
+  <div class="shell">
     <header class="header">
-      <div>
-        <h1 id="app-title">QuicMic</h1>
+      <div class="title-group">
+        <div class="title-row">
+          <h1 id="app-title">QuicMic</h1>
+          <span id="core-status" class="badge badge-neutral">Starting</span>
+        </div>
         <p id="app-tagline" class="muted">Wireless LAN Microphone Server</p>
       </div>
-      <span id="core-status" class="badge">Starting</span>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button id="btn-lang-en" type="button" class="lang-btn" data-lang="en">EN</button>
+        <button id="btn-lang-ko" type="button" class="lang-btn" data-lang="ko">KO</button>
+      </div>
     </header>
 
-    <section class="card">
-      <h2 id="connection-heading">Connection</h2>
-      <dl class="kv">
-        <dt id="label-url">URL</dt>
-        <dd id="val-url">—</dd>
-        <dt id="label-pin">Pairing PIN</dt>
-        <dd id="val-pin" class="mono">—</dd>
-        <dt id="label-client">Client</dt>
-        <dd id="val-client">—</dd>
-        <dt id="label-audio">Audio Device</dt>
-        <dd id="val-audio">—</dd>
-      </dl>
-    </section>
+    <div class="control-bar">
+      <button id="btn-primary-power" type="button" class="btn btn-primary">Stop Server</button>
+      <button id="btn-restart" type="button" class="btn">Restart Server</button>
+    </div>
 
-    <section class="card">
-      <h2 id="config-heading">Persisted Configuration</h2>
-      <dl class="kv">
-        <dt id="label-port">Server Port</dt>
-        <dd id="val-port">—</dd>
-        <dt id="label-language">Language</dt>
-        <dd id="val-language">—</dd>
-        <dt id="label-transparency">Glass Transparency</dt>
-        <dd id="val-transparency">—</dd>
-        <dt id="label-device">Output Device</dt>
-        <dd id="val-device">—</dd>
-      </dl>
-    </section>
+    <div id="restart-banner" class="banner banner-warn hidden" role="status">
+      <div class="banner-text">
+        <div id="restart-banner-msg" class="banner-title"></div>
+        <div id="restart-banner-fields" class="banner-sub"></div>
+      </div>
+      <button id="btn-banner-restart" type="button" class="btn btn-warn btn-sm">Restart Server</button>
+    </div>
 
-    <p id="error-box" class="error hidden"></p>
+    <div id="update-banner" class="banner banner-info hidden" role="status">
+      <div class="banner-text">
+        <div id="update-banner-msg" class="banner-title"></div>
+        <div id="update-banner-url" class="banner-sub mono"></div>
+      </div>
+      <button id="btn-copy-update" type="button" class="btn btn-sm">Copy</button>
+    </div>
 
-    <footer class="actions">
-      <button id="btn-refresh" type="button">Refresh</button>
-      <button id="btn-shutdown" type="button" class="danger">Stop Server</button>
-    </footer>
-  </main>
+    <p id="error-box" class="banner banner-error hidden" role="alert"></p>
+
+    <nav class="tabs" role="tablist">
+      <button id="tab-connection" type="button" class="tab active" role="tab" aria-selected="true" data-tab="connection">Connection</button>
+      <button id="tab-settings" type="button" class="tab" role="tab" aria-selected="false" data-tab="settings">Settings</button>
+      <button id="tab-logs" type="button" class="tab" role="tab" aria-selected="false" data-tab="logs">Logs</button>
+    </nav>
+
+    <main class="tab-panels">
+      <section id="panel-connection" class="panel" role="tabpanel">
+        <div class="card pairing-card">
+          <div id="qr-box" class="qr-box">
+            <span id="qr-placeholder" class="qr-placeholder"></span>
+          </div>
+          <div class="pairing-details">
+            <div class="info-row">
+              <div class="info-meta">
+                <span id="label-url" class="info-label">URL</span>
+                <span id="val-url" class="info-value mono">—</span>
+              </div>
+              <button id="btn-copy-url" type="button" class="btn btn-xs" disabled>Copy</button>
+            </div>
+            <div class="info-row">
+              <div class="info-meta">
+                <span id="label-pin" class="info-label">Pairing PIN</span>
+                <span id="val-pin" class="info-value pin mono">—</span>
+              </div>
+              <button id="btn-copy-pin" type="button" class="btn btn-xs" disabled>Copy</button>
+            </div>
+            <div class="info-row">
+              <div class="info-meta">
+                <span id="label-cert" class="info-label">Cert SHA-256</span>
+                <span id="val-cert" class="info-value mono">—</span>
+              </div>
+              <button id="btn-copy-cert" type="button" class="btn btn-xs" disabled>Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="status-grid">
+            <div class="status-item">
+              <span id="label-client-status" class="info-label">Client</span>
+              <span id="val-client" class="status-value">—</span>
+            </div>
+            <div class="status-item">
+              <span id="label-audio-status" class="info-label">Audio</span>
+              <span id="val-audio" class="status-value">—</span>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-tile">
+              <span id="label-stat-buffer" class="stat-label">Buffer</span>
+              <span id="val-stat-buffer" class="stat-value mono">—</span>
+            </div>
+            <div class="stat-tile">
+              <span id="label-stat-loss" class="stat-label">Loss</span>
+              <span id="val-stat-loss" class="stat-value mono">—</span>
+            </div>
+            <div class="stat-tile">
+              <span id="label-stat-rate" class="stat-label">Sample Rate</span>
+              <span id="val-stat-rate" class="stat-value mono">—</span>
+            </div>
+          </div>
+
+          <div class="vu-section">
+            <div class="vu-header">
+              <span id="label-vu" class="info-label">Input Level</span>
+              <span id="val-vu-db" class="mono vu-db">-∞ dB</span>
+            </div>
+            <div class="vu-track">
+              <div id="vu-rms-bar" class="vu-rms"></div>
+              <div id="vu-peak-marker" class="vu-peak"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-settings" class="panel hidden" role="tabpanel">
+        <form id="settings-form" class="settings-form">
+          <div class="card">
+            <h2 id="heading-appearance" class="section-title">Appearance</h2>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-language" for="input-language">Language</label>
+              </div>
+              <select id="input-language" class="input">
+                <option value="en">English (en)</option>
+                <option value="ko">한국어 (ko)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-transparency" for="input-transparency">Glass Transparency</label>
+                <span id="val-set-transparency" class="mono readout">30%</span>
+              </div>
+              <input id="input-transparency" type="range" min="0" max="100" step="1">
+              <p id="hint-transparency" class="field-hint">0% is fully opaque, 100% is fully transparent.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 id="heading-audio" class="section-title">Audio</h2>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-device" for="input-device">Output Device</label>
+                <button id="btn-refresh-devices" type="button" class="btn btn-xs">Refresh</button>
+              </div>
+              <select id="input-device" class="input"></select>
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-noise-gate" for="input-noise-gate">Noise Gate</label>
+                <span id="val-set-noise-gate" class="mono readout">-50 dB</span>
+              </div>
+              <input id="input-noise-gate" type="range" min="-100" max="0" step="1">
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-gain" for="input-gain">Gain</label>
+                <span id="val-set-gain" class="mono readout">1.00x</span>
+              </div>
+              <input id="input-gain" type="range" min="0.1" max="6.3" step="0.05">
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-latency" for="input-latency">Latency Recovery</label>
+                <span id="val-set-latency" class="mono readout">150 ms</span>
+              </div>
+              <input id="input-latency" type="range" min="50" max="500" step="10">
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 id="heading-network" class="section-title">Network</h2>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-port" for="input-port">Server Port</label>
+              </div>
+              <input id="input-port" type="number" min="1" max="65535" step="1" class="input mono">
+            </div>
+
+            <div class="field">
+              <div class="field-header">
+                <label id="label-set-bind-ip" for="input-bind-ip">Bind IP Address</label>
+              </div>
+              <input id="input-bind-ip" type="text" class="input mono" placeholder="Blank = auto-detect LAN IP">
+            </div>
+
+            <label class="checkbox-row" for="input-update-check">
+              <input id="input-update-check" type="checkbox">
+              <span id="label-set-update-check">Check for Updates on Startup</span>
+            </label>
+          </div>
+
+          <div class="settings-footer">
+            <span id="settings-feedback" class="feedback hidden"></span>
+            <div class="settings-actions">
+              <button id="btn-settings-reset" type="button" class="btn">Reset</button>
+              <button id="btn-settings-save" type="submit" class="btn btn-primary">Save</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section id="panel-logs" class="panel hidden" role="tabpanel">
+        <div class="logs-toolbar">
+          <span id="logs-count" class="muted mono">0 entries</span>
+          <div class="logs-actions">
+            <button id="btn-logs-refresh" type="button" class="btn btn-xs">Refresh</button>
+            <button id="btn-logs-clear" type="button" class="btn btn-xs">Clear</button>
+          </div>
+        </div>
+        <div id="log-list" class="log-list mono">
+          <div id="logs-empty" class="logs-empty">No logs yet.</div>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <script src="app.js"></script>
 </body>

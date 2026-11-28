@@ -1,13 +1,25 @@
 {
   "name": "QuicMic",
   "tagline": "Wireless LAN Microphone Server",
+  "status.starting": "Starting server...",
   "status.running": "Server is running",
   "status.shutting_down": "Shutting down server...",
   "status.stopped": "Server stopped",
+  "status.failed": "Server failed to start",
   "tray.show_ui": "Show QuicMic",
   "tray.hide_ui": "Hide UI",
+  "tray.start_server": "Start Server",
+  "tray.stop_server": "Stop Server",
+  "tray.restart_server": "Restart Server",
   "tray.exit_server": "Exit Server",
+  "tray.exit_app": "Exit QuicMic",
   "banner.url_label": "URL",
   "banner.pin_label": "Pairing PIN",
-  "banner.cert_label": "Cert SHA-256"
+  "banner.cert_label": "Cert SHA-256",
+  "tabs.connection": "Connection",
+  "tabs.settings": "Settings",
+  "tabs.logs": "Logs",
+  "logs.empty": "No logs yet.",
+  "logs.count": "{count} entries",
+  "update.available": "Update available: v{version}"
 }

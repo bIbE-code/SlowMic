@@ -1,12 +1,48 @@
-//! Minimal Tauri commands exposing Core state, YAML config, i18n, and
-//! explicit graceful shutdown to the desktop frontend.
+//! Tauri commands exposing Direction B Core lifecycle control, configuration
+//! persistence, localization, logs, audio devices, and QR rendering.
 
 use std::sync::Arc;
 
-use quicmic::core::PersistentConfig;
-use tauri::State;
+use quicmic::core::{ConfigUpdateResult, CoreLogEntry, PersistentConfig, PersistentConfigPatch};
+use tauri::{AppHandle, State};
 
 use crate::core_bridge::{CoreController, DesktopSnapshotResponse, I18nBundleResponse};
+use crate::trigger_safe_app_exit;
+
+#[tauri::command]
+pub(crate) async fn start_core(
+    controller: State<'_, Arc<CoreController>>,
+) -> Result<DesktopSnapshotResponse, String> {
+    Ok(controller.start_core().await)
+}
+
+#[tauri::command]
+pub(crate) async fn stop_core(
+    controller: State<'_, Arc<CoreController>>,
+) -> Result<DesktopSnapshotResponse, String> {
+    controller.stop_core().await?;
+    Ok(controller.snapshot())
+}
+
+#[tauri::command]
+pub(crate) async fn restart_core(
+    controller: State<'_, Arc<CoreController>>,
+) -> Result<DesktopSnapshotResponse, String> {
+    controller.restart_core().await
+}
+
+#[tauri::command]
+pub(crate) fn exit_app(app: AppHandle, controller: State<'_, Arc<CoreController>>) {
+    trigger_safe_app_exit(&app, &controller);
+}
+
+/// Compatibility alias kept for the minimal Phase 0 frontend button.
+#[tauri::command]
+pub(crate) async fn request_core_shutdown(
+    controller: State<'_, Arc<CoreController>>,
+) -> Result<bool, String> {
+    controller.stop_core().await
+}
 
 #[tauri::command]
 pub(crate) fn get_core_snapshot(
@@ -16,8 +52,34 @@ pub(crate) fn get_core_snapshot(
 }
 
 #[tauri::command]
+pub(crate) fn get_recent_logs(
+    controller: State<'_, Arc<CoreController>>,
+    limit: Option<usize>,
+) -> Vec<CoreLogEntry> {
+    controller.recent_logs(limit)
+}
+
+#[tauri::command]
+pub(crate) fn list_audio_devices(controller: State<'_, Arc<CoreController>>) -> Vec<String> {
+    controller.list_audio_devices()
+}
+
+#[tauri::command]
+pub(crate) fn get_qr_svg(controller: State<'_, Arc<CoreController>>) -> Result<String, String> {
+    controller.qr_svg()
+}
+
+#[tauri::command]
 pub(crate) fn get_config(controller: State<'_, Arc<CoreController>>) -> PersistentConfig {
     controller.persisted_config()
+}
+
+#[tauri::command]
+pub(crate) fn update_config(
+    controller: State<'_, Arc<CoreController>>,
+    patch: PersistentConfigPatch,
+) -> Result<ConfigUpdateResult, String> {
+    controller.update_config(patch)
 }
 
 #[tauri::command]
@@ -29,8 +91,6 @@ pub(crate) fn get_i18n_bundle(
 }
 
 #[tauri::command]
-pub(crate) async fn request_core_shutdown(
-    controller: State<'_, Arc<CoreController>>,
-) -> Result<bool, String> {
-    controller.shutdown_once().await
+pub(crate) fn set_vu_active(controller: State<'_, Arc<CoreController>>, enabled: bool) {
+    controller.set_window_visible(enabled);
 }

@@ -9,5 +9,9 @@
   "off": "끔",
   "on": "켬",
   "unknown": "알 수 없음",
-  "restart_required": "이 변경사항을 적용하려면 재시작해야 합니다."
+  "restart_required": "이 변경사항을 적용하려면 재시작해야 합니다.",
+  "copy": "복사",
+  "copied": "복사됨",
+  "refresh": "새로고침",
+  "clear": "지우기"
 }

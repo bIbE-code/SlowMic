@@ -8,5 +8,11 @@
   "setup.step_open_url": "2. Or open: {url}",
   "setup.step_enter_pin": "   and enter PIN: {pin}",
   "transport.webtransport": "WebTransport",
-  "transport.websocket": "WebSocket"
+  "transport.websocket": "WebSocket",
+  "qr.unavailable": "Start the server to display the pairing QR code.",
+  "stats.buffer": "Buffer",
+  "stats.loss": "Loss",
+  "stats.sample_rate": "Sample Rate",
+  "vu.label": "Input Level",
+  "label.client": "Client"
 }

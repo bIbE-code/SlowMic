@@ -9,5 +9,9 @@
   "off": "Off",
   "on": "On",
   "unknown": "Unknown",
-  "restart_required": "Restart required to apply this change."
+  "restart_required": "Restart required to apply this change.",
+  "copy": "Copy",
+  "copied": "Copied",
+  "refresh": "Refresh",
+  "clear": "Clear"
 }

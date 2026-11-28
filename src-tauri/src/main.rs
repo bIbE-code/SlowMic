@@ -1,8 +1,8 @@
-//! Minimal single-process Tauri 2 desktop entry point for QuicMic.
+//! Single-process Tauri 2 desktop entry point for QuicMic (Direction B).
 //!
 //! Runs Core on Tauri's Tokio-compatible async runtime inside the same process,
-//! keeps Core alive when the window is closed/hidden to the tray, and ensures
-//! full asynchronous Core shutdown completes before the desktop process exits.
+//! lets Core be started/stopped/restarted independently of window visibility,
+//! and ensures full asynchronous Core shutdown completes before process exit.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -10,20 +10,72 @@ mod commands;
 mod core_bridge;
 mod tray;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use quicmic::core::CoreLogBuffer;
-use tauri::{AppHandle, RunEvent, WindowEvent};
+use quicmic::core::{CoreEvent, CoreLifecycle, CoreLogBuffer};
+use tauri::{AppHandle, Emitter, RunEvent, WindowEvent};
 use tracing::warn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-use core_bridge::{CoreController, ExitTransition};
+use core_bridge::{
+    CoreController, DesktopCoreStatus, DesktopSnapshotResponse, ExitTransition, ShellEventSink,
+};
+use tray::TrayController;
+
+const EVENT_CORE: &str = "quicmic://core-event";
+const EVENT_STATUS_CHANGED: &str = "quicmic://status-changed";
+const EVENT_RESYNC: &str = "quicmic://resync";
+
+struct TauriShellSink {
+    app: AppHandle,
+    tray: Arc<TrayController>,
+    controller: Weak<CoreController>,
+}
+
+impl ShellEventSink for TauriShellSink {
+    fn emit_core_event(&self, event: &CoreEvent) {
+        if let CoreEvent::LifecycleChanged { state } = event {
+            if let Some(ctrl) = self.controller.upgrade() {
+                let mapped = match state {
+                    CoreLifecycle::Running => DesktopCoreStatus::Running,
+                    CoreLifecycle::ShuttingDown => DesktopCoreStatus::ShuttingDown,
+                    CoreLifecycle::Stopped => DesktopCoreStatus::Stopped,
+                };
+                self.tray.sync_status(mapped, &ctrl);
+            }
+        }
+        if let Err(err) = self.app.emit(EVENT_CORE, event) {
+            warn!("Failed to emit Core event to desktop UI: {err}");
+        }
+    }
+
+    fn emit_status_changed(&self, snapshot: &DesktopSnapshotResponse) {
+        if let Some(ctrl) = self.controller.upgrade() {
+            self.tray.sync_status(snapshot.status, &ctrl);
+        }
+        if let Err(err) = self.app.emit(EVENT_STATUS_CHANGED, snapshot) {
+            warn!("Failed to emit status snapshot to desktop UI: {err}");
+        }
+    }
+
+    fn emit_resync(&self) {
+        if let Err(err) = self.app.emit(EVENT_RESYNC, ()) {
+            warn!("Failed to emit resync notice to desktop UI: {err}");
+        }
+    }
+
+    fn on_language_changed(&self, _language: &str) {
+        if let Some(ctrl) = self.controller.upgrade() {
+            self.tray.sync_language(&ctrl);
+        }
+    }
+}
 
 /// Begin an asynchronous, non-blocking graceful Core shutdown and exit the
 /// Tauri application once Core reports completion. Safe to invoke from the
-/// tray menu or `RunEvent::ExitRequested`.
+/// tray menu, commands, or `RunEvent::ExitRequested`.
 pub(crate) fn trigger_safe_app_exit(app: &AppHandle, controller: &Arc<CoreController>) {
     if controller.begin_exit_transition() == ExitTransition::StartShutdown {
         spawn_shutdown_then_exit(app.clone(), Arc::clone(controller), 0);
@@ -32,7 +84,7 @@ pub(crate) fn trigger_safe_app_exit(app: &AppHandle, controller: &Arc<CoreContro
 
 fn spawn_shutdown_then_exit(app: AppHandle, controller: Arc<CoreController>, exit_code: i32) {
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = controller.shutdown_once().await {
+        if let Err(err) = controller.shutdown_for_exit().await {
             warn!("Graceful Core shutdown reported error before exit: {err}");
         }
         controller.mark_ready_to_exit();
@@ -61,17 +113,32 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(controller)
         .invoke_handler(tauri::generate_handler![
-            commands::get_core_snapshot,
-            commands::get_config,
-            commands::get_i18n_bundle,
+            commands::start_core,
+            commands::stop_core,
+            commands::restart_core,
+            commands::exit_app,
             commands::request_core_shutdown,
+            commands::get_core_snapshot,
+            commands::get_recent_logs,
+            commands::list_audio_devices,
+            commands::get_qr_svg,
+            commands::get_config,
+            commands::update_config,
+            commands::get_i18n_bundle,
+            commands::set_vu_active,
         ])
         .setup(move |app| {
-            tray::setup_tray(app.handle(), &setup_controller)?;
+            let tray = tray::setup_tray(app.handle(), &setup_controller)?;
+            let sink = Arc::new(TauriShellSink {
+                app: app.handle().clone(),
+                tray,
+                controller: Arc::downgrade(&setup_controller),
+            });
+            setup_controller.attach_event_sink(sink);
 
             let starter = Arc::clone(&setup_controller);
             tauri::async_runtime::spawn(async move {
-                starter.start_once().await;
+                starter.start_core().await;
             });
 
             Ok(())
@@ -81,7 +148,7 @@ fn main() {
                 // Closing the desktop window hides it to the tray so streaming continues.
                 api.prevent_close();
                 let _ = window.hide();
-                window_controller.pause_vu_if_running();
+                window_controller.set_window_visible(false);
             }
         })
         .build(tauri::generate_context!())

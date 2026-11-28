@@ -8,5 +8,11 @@
   "setup.step_open_url": "2. 또는 주소 열기: {url}",
   "setup.step_enter_pin": "   PIN 입력: {pin}",
   "transport.webtransport": "WebTransport",
-  "transport.websocket": "WebSocket"
+  "transport.websocket": "WebSocket",
+  "qr.unavailable": "페어링 QR 코드를 표시하려면 서버를 시작하세요.",
+  "stats.buffer": "버퍼",
+  "stats.loss": "손실",
+  "stats.sample_rate": "샘플 레이트",
+  "vu.label": "입력 레벨",
+  "label.client": "클라이언트"
 }
