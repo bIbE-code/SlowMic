@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, quicmic-custom ]
     # Skip CI when ONLY non-build files change (docs, images, issue templates,
     # gitignore). A mixed commit that also touches code still runs. `web/` is NOT
     # ignored — it's embedded into the binary, so it stays covered.
@@ -33,7 +33,7 @@ concurrency:
 jobs:
   fmt:
     name: Formatting & Web Checks
-    # Platform-independent formatting and Node.js web client checks (does not build Rust).
+    # Platform-independent formatting and Node.js JS checks (does not build Rust).
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -47,10 +47,11 @@ jobs:
       - name: Check Formatting
         run: cargo fmt --all -- --check
 
-      - name: Check Web Client JavaScript
+      - name: Check Web & Desktop JavaScript
         run: |
           node --check web/app.js
           node --check web/worklet.js
+          node --check desktop-ui/app.js
           node --test scripts/test-web.mjs
 
   check:
@@ -82,3 +83,20 @@ jobs:
 
       - name: Run Tests
         run: cargo test
+
+      - name: Check Desktop Crate
+        run: cargo check -p quicmic-desktop
+
+      - name: Clippy Desktop Crate
+        run: cargo clippy -p quicmic-desktop --all-targets --all-features -- -D warnings
+
+      - name: Test Desktop Crate
+        run: cargo test -p quicmic-desktop
+
+      - name: Verify Ring-Only Desktop Dependencies
+        shell: bash
+        run: |
+          if cargo tree -p quicmic-desktop --edges normal | grep -E "aws-lc|alsa"; then
+            echo "Forbidden dependency detected in quicmic-desktop dependency tree" >&2
+            exit 1
+          fi

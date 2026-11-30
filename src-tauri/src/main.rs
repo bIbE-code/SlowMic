@@ -142,6 +142,7 @@ fn main() {
             commands::set_vu_active,
             commands::preview_glass_transparency,
             commands::hide_window,
+            commands::check_for_updates,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

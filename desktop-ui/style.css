@@ -576,12 +576,30 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
-.checkbox-row {
+.update-check-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
-  cursor: pointer;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.update-check-status {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.update-check-status.is-ok {
+  color: #86efac;
+}
+
+.update-check-status.is-info {
+  color: #93c5fd;
+}
+
+.update-check-status.is-error {
+  color: #fca5a5;
 }
 
 .settings-footer {

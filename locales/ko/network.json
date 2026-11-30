@@ -3,6 +3,11 @@
   "settings.bind_ip": "바인딩 IP 주소",
   "settings.bind_ip_auto": "LAN IP 자동 감지",
   "settings.update_check": "시작 시 업데이트 확인",
+  "update.check_button": "업데이트 확인",
+  "update.checking": "업데이트 확인 중...",
+  "update.up_to_date": "최신 버전입니다 (v{version})",
+  "update.available": "새 업데이트 있음: v{version}",
+  "update.failed": "업데이트 확인 실패: {error}",
   "status.lan_ip": "LAN IP: {ip}",
   "status.port": "포트: {port}"
 }

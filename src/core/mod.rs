@@ -13,6 +13,7 @@ mod log_buffer;
 mod network;
 mod runtime;
 
+pub use crate::update_check::{check_for_update, releases_url, UpdateCheckOutcome};
 pub use config::{
     default_config_dir, default_config_path, resolve_core_config, AppearanceConfig, AudioConfig,
     CliOverrides, ConfigError, ConfigLoadResult, ConfigStore, ConfigUpdateResult, NetworkConfig,

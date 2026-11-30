@@ -81,7 +81,7 @@ impl Default for CoreConfig {
             noise_gate_db: DEFAULT_NOISE_GATE_DB,
             gain: DEFAULT_GAIN,
             latency_threshold_ms: DEFAULT_LATENCY_THRESHOLD_MS,
-            enable_update_check: true,
+            enable_update_check: false,
             glass_transparency: DEFAULT_GLASS_TRANSPARENCY,
             language: DEFAULT_LANGUAGE.to_string(),
             log_buffer: None,
@@ -358,6 +358,17 @@ impl CoreHandle {
     /// call from async tasks, UI commands, tray menu handlers, or Ctrl+C.
     pub fn request_shutdown(&self) {
         let _ = self.shared.shutdown_cmd_tx.send(true);
+    }
+
+    /// Record a manually discovered newer release and notify subscribed UIs.
+    pub fn set_update_available(&self, latest_version: String) {
+        *self.shared.update_status.lock() = Some(latest_version.clone());
+        let _ = self.shared.event_tx.send(CoreEvent::UpdateAvailable {
+            info: UpdateInfo {
+                latest_version,
+                releases_url: update_check::releases_url(),
+            },
+        });
     }
 }
 

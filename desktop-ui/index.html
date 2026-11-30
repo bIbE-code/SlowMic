@@ -180,10 +180,12 @@
               <input id="input-bind-ip" type="text" class="input mono" placeholder="Blank = auto-detect LAN IP">
             </div>
 
-            <label class="checkbox-row" for="input-update-check">
-              <input id="input-update-check" type="checkbox">
-              <span id="label-set-update-check">Check for Updates on Startup</span>
-            </label>
+            <div class="field update-check-field">
+              <div class="update-check-row">
+                <button id="btn-check-updates" type="button" class="btn btn-sm">Check for Updates</button>
+                <span id="update-check-status" class="update-check-status hidden" role="status"></span>
+              </div>
+            </div>
           </div>
 
           <div class="card">

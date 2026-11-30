@@ -26,9 +26,10 @@ use parking_lot::RwLock;
 use qrcode::render::svg;
 use qrcode::QrCode;
 use quicmic::core::{
-    list_output_devices, resolve_core_config, CliOverrides, ConfigStore, ConfigUpdateResult,
-    CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer, CoreLogEntry, CoreRuntime,
-    CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch,
+    check_for_update, list_output_devices, resolve_core_config, CliOverrides, ConfigStore,
+    ConfigUpdateResult, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
+    CoreLogEntry, CoreRuntime, CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch,
+    UpdateCheckOutcome,
 };
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -349,22 +350,25 @@ impl CoreController {
         self.emit_status_snapshot();
 
         let persisted = self.persisted_config.read().clone();
-        let core_config = match resolve_core_config(
-            &persisted,
-            &CliOverrides::default(),
-            Some(self.log_buffer.clone()),
-        ) {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                let msg = format!("{err:#}");
-                error!("Failed to resolve Core configuration: {msg}");
-                *self.runtime_error.write() = Some(msg.clone());
-                *self.status.write() = DesktopCoreStatus::Failed;
-                *slot = CoreSlot::Failed(msg);
-                self.emit_status_snapshot();
-                return self.snapshot();
-            }
+        // Desktop checks for updates manually from Settings; never auto-check on startup
+        // even if a legacy config.yaml still carries `enable_update_check: true`.
+        let overrides = CliOverrides {
+            no_update_check: true,
+            ..CliOverrides::default()
         };
+        let core_config =
+            match resolve_core_config(&persisted, &overrides, Some(self.log_buffer.clone())) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    error!("Failed to resolve Core configuration: {msg}");
+                    *self.runtime_error.write() = Some(msg.clone());
+                    *self.status.write() = DesktopCoreStatus::Failed;
+                    *slot = CoreSlot::Failed(msg);
+                    self.emit_status_snapshot();
+                    return self.snapshot();
+                }
+            };
 
         match self.factory.start(core_config).await {
             Ok(core) => {
@@ -634,6 +638,22 @@ impl CoreController {
             handle.set_audio_level_enabled(visible);
         }
     }
+
+    /// Run a manual GitHub release check on demand. If a newer release is found
+    /// while Core is running, update Core's snapshot state and emit `UpdateAvailable`.
+    pub(crate) async fn check_for_updates(&self) -> UpdateCheckOutcome {
+        let outcome = check_for_update().await;
+        if let UpdateCheckOutcome::UpdateAvailable {
+            ref latest_version, ..
+        } = outcome
+        {
+            let live_handle = self.handle.read().clone();
+            if let Some(handle) = live_handle {
+                handle.set_update_available(latest_version.clone());
+            }
+        }
+        outcome
+    }
 }
 
 pub(crate) fn render_qr_svg(payload: &str) -> Result<String, String> {
@@ -757,6 +777,7 @@ mod tests {
         steps: Mutex<VecDeque<MockStep>>,
         start_count: Arc<AtomicUsize>,
         shutdown_count: Arc<AtomicUsize>,
+        started_configs: Arc<Mutex<Vec<CoreConfig>>>,
     }
 
     impl MockFactory {
@@ -765,13 +786,15 @@ mod tests {
                 steps: Mutex::new(steps.into_iter().collect()),
                 start_count: Arc::new(AtomicUsize::new(0)),
                 shutdown_count: Arc::new(AtomicUsize::new(0)),
+                started_configs: Arc::new(Mutex::new(Vec::new())),
             }
         }
     }
 
     impl CoreFactory for MockFactory {
-        fn start(&self, _config: CoreConfig) -> BoxFuture<Result<Box<dyn ManagedCore>, String>> {
+        fn start(&self, config: CoreConfig) -> BoxFuture<Result<Box<dyn ManagedCore>, String>> {
             self.start_count.fetch_add(1, Ordering::SeqCst);
+            self.started_configs.lock().push(config);
             let step = self.steps.lock().pop_front().unwrap_or_else(|| {
                 let (tx, _) = broadcast::channel(16);
                 MockStep::Succeed {
@@ -1145,5 +1168,30 @@ mod tests {
         assert_eq!(factory.shutdown_count.load(Ordering::SeqCst), 1);
         assert_eq!(tx1.receiver_count(), 0);
         assert_eq!(tx2.receiver_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn start_core_disables_automatic_startup_update_check_even_if_configured() {
+        let (tx, _) = broadcast::channel(8);
+        let factory = Arc::new(MockFactory::new(vec![MockStep::Succeed {
+            event_tx: tx,
+            shutdown_gate: None,
+        }]));
+        let mut persisted = PersistentConfig::default();
+        persisted.network.enable_update_check = true;
+
+        let controller = CoreController::from_parts(
+            factory.clone(),
+            None,
+            persisted,
+            None,
+            CoreLogBuffer::default(),
+        );
+
+        let snap = controller.start_core().await;
+        assert_eq!(snap.status, DesktopCoreStatus::Running);
+        let configs = factory.started_configs.lock();
+        assert_eq!(configs.len(), 1);
+        assert!(!configs[0].enable_update_check);
     }
 }

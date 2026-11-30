@@ -116,7 +116,7 @@ impl Default for NetworkConfig {
         Self {
             port: DEFAULT_PORT,
             bind_ip: None,
-            enable_update_check: true,
+            enable_update_check: false,
         }
     }
 }
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(cfg.audio.latency_threshold_ms, DEFAULT_LATENCY_THRESHOLD_MS);
         assert_eq!(cfg.network.port, DEFAULT_PORT);
         assert_eq!(cfg.network.bind_ip, None);
-        assert!(cfg.network.enable_update_check);
+        assert!(!cfg.network.enable_update_check);
     }
 
     #[test]
@@ -999,7 +999,7 @@ mod tests {
         cfg.audio.latency_threshold_ms = 220;
         cfg.network.port = 9443;
         cfg.network.bind_ip = Some("[fe80::1]".to_string());
-        cfg.network.enable_update_check = false;
+        cfg.network.enable_update_check = true;
 
         store.save(&cfg).expect("save must succeed");
         assert!(path.exists());
@@ -1270,7 +1270,7 @@ network:
                 device: Some(Some("BlackHole".to_string())),
                 port: Some(9001),
                 bind_ip: Some(Some("127.0.0.1".to_string())),
-                enable_update_check: Some(false),
+                enable_update_check: Some(true),
                 ..Default::default()
             })
             .unwrap();

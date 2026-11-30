@@ -3,6 +3,11 @@
   "settings.bind_ip": "Bind IP Address",
   "settings.bind_ip_auto": "Auto-detect LAN IP",
   "settings.update_check": "Check for Updates on Startup",
+  "update.check_button": "Check for Updates",
+  "update.checking": "Checking for updates...",
+  "update.up_to_date": "Up to date (v{version})",
+  "update.available": "Update available: v{version}",
+  "update.failed": "Update check failed: {error}",
   "status.lan_ip": "LAN IP: {ip}",
   "status.port": "Port: {port}"
 }

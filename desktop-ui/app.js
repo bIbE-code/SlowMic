@@ -32,6 +32,9 @@ const state = {
   statsTimer: null,
   feedbackTimer: null,
   glassPreviewTimer: null,
+  updateCheckInFlight: false,
+  lastUpdateCheckOutcome: null,
+  manualUpdateInfo: null,
 };
 
 const els = {
@@ -107,8 +110,8 @@ const els = {
   inputPort: document.getElementById('input-port'),
   labelSetBindIp: document.getElementById('label-set-bind-ip'),
   inputBindIp: document.getElementById('input-bind-ip'),
-  labelSetUpdateCheck: document.getElementById('label-set-update-check'),
-  inputUpdateCheck: document.getElementById('input-update-check'),
+  btnCheckUpdates: document.getElementById('btn-check-updates'),
+  updateCheckStatus: document.getElementById('update-check-status'),
   settingsFeedback: document.getElementById('settings-feedback'),
   btnSettingsReset: document.getElementById('btn-settings-reset'),
   btnSettingsSave: document.getElementById('btn-settings-save'),
@@ -274,10 +277,6 @@ function applyTranslations() {
     'settings.network.bind_ip_placeholder',
     'Blank = auto-detect LAN IP',
   );
-  els.labelSetUpdateCheck.textContent = t(
-    'network.settings.update_check',
-    'Check for Updates on Startup',
-  );
 
   els.btnSettingsReset.textContent = t('common.reset', 'Reset');
   els.btnSettingsSave.textContent = t('common.save', 'Save');
@@ -288,6 +287,7 @@ function applyTranslations() {
   renderDeviceSelect(els.inputDevice.value);
   updateSettingsReadouts();
   renderRestartBanner();
+  renderUpdateCheckStatus();
   renderCoreState();
   renderLogs();
 }
@@ -353,17 +353,90 @@ function renderRestartBanner() {
   els.restartBanner.classList.remove('hidden');
 }
 
+function formatVersionDisplay(version) {
+  return String(version || '').replace(/^v/i, '');
+}
+
 function renderUpdateBanner(updateInfo) {
   if (!updateInfo) {
     els.updateBanner.classList.add('hidden');
     return;
   }
   els.updateBannerMsg.textContent = t('app.update.available', 'Update available: v{version}', {
-    version: updateInfo.latest_version,
+    version: formatVersionDisplay(updateInfo.latest_version),
   });
   els.updateBannerUrl.textContent = updateInfo.releases_url;
   els.updateBanner.dataset.url = updateInfo.releases_url;
   els.updateBanner.classList.remove('hidden');
+}
+
+function renderUpdateCheckStatus() {
+  if (!els.btnCheckUpdates || !els.updateCheckStatus) return;
+
+  els.btnCheckUpdates.disabled = state.updateCheckInFlight;
+  els.btnCheckUpdates.textContent = state.updateCheckInFlight
+    ? t('network.update.checking', 'Checking for updates...')
+    : t('network.update.check_button', 'Check for Updates');
+
+  const statusEl = els.updateCheckStatus;
+  statusEl.className = 'update-check-status';
+
+  if (state.updateCheckInFlight) {
+    statusEl.textContent = t('network.update.checking', 'Checking for updates...');
+    return;
+  }
+
+  const outcome = state.lastUpdateCheckOutcome;
+  if (!outcome) {
+    statusEl.textContent = '';
+    statusEl.classList.add('hidden');
+    return;
+  }
+
+  if (outcome.status === 'up_to_date') {
+    statusEl.textContent = t('network.update.up_to_date', 'Up to date (v{version})', {
+      version: formatVersionDisplay(outcome.current_version),
+    });
+    statusEl.classList.add('is-ok');
+  } else if (outcome.status === 'update_available') {
+    statusEl.textContent = t('network.update.available', 'Update available: v{version}', {
+      version: formatVersionDisplay(outcome.latest_version),
+    });
+    statusEl.classList.add('is-info');
+  } else {
+    statusEl.textContent = t('network.update.failed', 'Update check failed: {error}', {
+      error: outcome.error || t('common.unknown', 'Unknown'),
+    });
+    statusEl.classList.add('is-error');
+  }
+}
+
+async function runManualUpdateCheck() {
+  if (!invoke || state.updateCheckInFlight) return;
+  state.updateCheckInFlight = true;
+  renderUpdateCheckStatus();
+  try {
+    const outcome = await invoke('check_for_updates');
+    state.lastUpdateCheckOutcome = outcome;
+    if (outcome?.status === 'update_available') {
+      state.manualUpdateInfo = {
+        latest_version: outcome.latest_version,
+        releases_url: outcome.releases_url,
+      };
+      renderUpdateBanner(state.manualUpdateInfo);
+    } else if (outcome?.status === 'up_to_date') {
+      state.manualUpdateInfo = null;
+      renderUpdateBanner(state.coreState.snapshot?.update_available || null);
+    }
+  } catch (err) {
+    state.lastUpdateCheckOutcome = {
+      status: 'failed',
+      error: String(err),
+    };
+  } finally {
+    state.updateCheckInFlight = false;
+    renderUpdateCheckStatus();
+  }
 }
 
 function clearQrBox(message) {
@@ -495,7 +568,7 @@ function renderCoreState() {
       : '—';
 
     setVuMeter(snapshot.connected ? snapshot.audio_level : null);
-    renderUpdateBanner(snapshot.update_available);
+    renderUpdateBanner(snapshot.update_available || state.manualUpdateInfo);
   } else {
     els.valUrl.textContent = '—';
     els.valUrl.title = '';
@@ -517,7 +590,7 @@ function renderCoreState() {
     els.valStatLoss.textContent = '—';
     els.valStatRate.textContent = '—';
     setVuMeter(null);
-    renderUpdateBanner(null);
+    renderUpdateBanner(state.manualUpdateInfo);
   }
 
   void syncQrCode(snapshot, status);
@@ -563,7 +636,6 @@ function populateSettingsForm(config) {
   els.inputLatency.value = String(config.audio.latency_threshold_ms);
   els.inputPort.value = String(config.network.port);
   els.inputBindIp.value = config.network.bind_ip || '';
-  els.inputUpdateCheck.checked = Boolean(config.network.enable_update_check);
   state.settingsDirty = false;
   applyGlassCss(effectiveTransparency);
   updateSettingsReadouts();
@@ -909,11 +981,15 @@ function wireEvents() {
     });
   }
 
-  for (const input of [els.inputDevice, els.inputPort, els.inputBindIp, els.inputUpdateCheck]) {
+  for (const input of [els.inputDevice, els.inputPort, els.inputBindIp]) {
     input.addEventListener('change', () => {
       state.settingsDirty = true;
     });
   }
+
+  els.btnCheckUpdates.addEventListener('click', () => {
+    void runManualUpdateCheck();
+  });
 
   els.btnRefreshDevices.addEventListener('click', () => {
     void loadDevices().catch((err) => showError(String(err)));
@@ -949,7 +1025,6 @@ function wireEvents() {
       latency_threshold_ms: Number(els.inputLatency.value),
       port,
       bind_ip: bindIpVal.length > 0 ? bindIpVal : null,
-      enable_update_check: Boolean(els.inputUpdateCheck.checked),
     };
 
     els.btnSettingsSave.disabled = true;

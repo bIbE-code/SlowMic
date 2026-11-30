@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use quicmic::core::{ConfigUpdateResult, CoreLogEntry, PersistentConfig, PersistentConfigPatch};
+use quicmic::core::{
+    ConfigUpdateResult, CoreLogEntry, PersistentConfig, PersistentConfigPatch, UpdateCheckOutcome,
+};
 use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::appearance;
@@ -104,4 +106,11 @@ pub(crate) fn preview_glass_transparency(window: WebviewWindow, transparency: u8
 #[tauri::command]
 pub(crate) fn hide_window(app: AppHandle, controller: State<'_, Arc<CoreController>>) {
     appearance::hide_popover_window(&app, &controller);
+}
+
+#[tauri::command]
+pub(crate) async fn check_for_updates(
+    controller: State<'_, Arc<CoreController>>,
+) -> Result<UpdateCheckOutcome, String> {
+    Ok(controller.check_for_updates().await)
 }
