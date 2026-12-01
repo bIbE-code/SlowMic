@@ -27,10 +27,10 @@ use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::Serialize;
 use slowmic::core::{
-    check_for_update, list_output_devices, resolve_core_config, BuildInfo, ConfigStore,
-    ConfigUpdateResult, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
-    CoreLogEntry, CoreRuntime, CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch,
-    UpdateCheckOutcome,
+    check_for_update, is_portable_mode, list_output_devices, resolve_core_config, BuildInfo,
+    ConfigStore, ConfigUpdateResult, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle,
+    CoreLogBuffer, CoreLogEntry, CoreRuntime, CoreSnapshot, Localizer, PersistentConfig,
+    PersistentConfigPatch, UpdateCheckOutcome,
 };
 use tokio::sync::{broadcast, watch};
 #[cfg(test)]
@@ -249,6 +249,12 @@ impl CoreController {
                             "Ignoring unknown configuration fields"
                         );
                     }
+                    info!(
+                        path = %load.path.display(),
+                        portable = is_portable_mode(),
+                        existed = load.existed,
+                        "Resolved SlowMic configuration store"
+                    );
                     (Some(store), load.config, None)
                 }
                 Err(err) => {

@@ -1,9 +1,10 @@
 //! Persistent YAML configuration management for SlowMic Core.
 //!
 //! Owns the on-disk YAML schema, validation bounds, OS config directory
-//! resolution (Windows `%APPDATA%\SlowMic\config.yaml` and macOS
-//! `~/Library/Application Support/SlowMic/config.yaml`), schema versioning and
-//! migration hooks, atomic saves, and `CoreConfig` resolution.
+//! resolution (Windows `%APPDATA%\SlowMic\config.yaml`, Windows portable
+//! `<exe_dir>\user\config.yaml` when a sibling `user/` directory exists, and
+//! macOS `~/Library/Application Support/SlowMic/config.yaml`), schema
+//! versioning and migration hooks, atomic saves, and `CoreConfig` resolution.
 //!
 //! Filesystem I/O lives strictly here — never on audio/network hot paths or
 //! inside `run_core_supervisor`. Ephemeral secrets (session tokens, pairing
@@ -45,6 +46,8 @@ pub const DEFAULT_LATENCY_THRESHOLD_MS: u32 = 150;
 
 const CONFIG_APP_DIR: &str = "SlowMic";
 const CONFIG_FILE_NAME: &str = "config.yaml";
+#[cfg(any(target_os = "windows", test))]
+const PORTABLE_USER_DIR: &str = "user";
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -450,6 +453,15 @@ impl PersistentConfig {
     }
 }
 
+/// Detect whether Windows portable mode is active by checking for a sibling
+/// `user/` directory next to the running executable.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn detect_windows_portable_dir(exe_path: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = exe_path?.parent()?;
+    let candidate = exe_dir.join(PORTABLE_USER_DIR);
+    candidate.is_dir().then_some(candidate)
+}
+
 /// Resolve the Windows configuration directory (`%APPDATA%\SlowMic`).
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn resolve_windows_config_dir(appdata: Option<&OsStr>) -> Result<PathBuf, ConfigError> {
@@ -457,6 +469,19 @@ pub(crate) fn resolve_windows_config_dir(appdata: Option<&OsStr>) -> Result<Path
         .filter(|v| !v.is_empty())
         .ok_or_else(|| ConfigError::ConfigDirUnavailable("APPDATA is not set".to_string()))?;
     Ok(PathBuf::from(base).join(CONFIG_APP_DIR))
+}
+
+/// Resolve the Windows configuration directory, preferring `<exe_dir>\user`
+/// when portable mode is active and falling back to `%APPDATA%\SlowMic`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn resolve_windows_config_dir_with_exe(
+    exe_path: Option<&Path>,
+    appdata: Option<&OsStr>,
+) -> Result<(PathBuf, bool), ConfigError> {
+    if let Some(portable_dir) = detect_windows_portable_dir(exe_path) {
+        return Ok((portable_dir, true));
+    }
+    resolve_windows_config_dir(appdata).map(|dir| (dir, false))
 }
 
 /// Resolve the macOS configuration directory (`$HOME/Library/Application Support/SlowMic`).
@@ -471,13 +496,31 @@ pub(crate) fn resolve_macos_config_dir(home: Option<&OsStr>) -> Result<PathBuf, 
         .join(CONFIG_APP_DIR))
 }
 
+/// Return `true` when Windows portable mode (`<exe_dir>\user\`) is active.
+/// Always `false` on macOS.
+pub fn is_portable_mode() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_portable_dir(std::env::current_exe().ok().as_deref()).is_some()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Return the OS-appropriate SlowMic configuration directory:
-/// - Windows: `%APPDATA%\SlowMic`
+/// - Windows (portable): `<exe_dir>\user` when a sibling `user/` directory exists
+/// - Windows (standard): `%APPDATA%\SlowMic`
 /// - macOS: `~/Library/Application Support/SlowMic`
 pub fn default_config_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(target_os = "windows")]
     {
-        resolve_windows_config_dir(std::env::var_os("APPDATA").as_deref())
+        resolve_windows_config_dir_with_exe(
+            std::env::current_exe().ok().as_deref(),
+            std::env::var_os("APPDATA").as_deref(),
+        )
+        .map(|(dir, _)| dir)
     }
     #[cfg(target_os = "macos")]
     {
@@ -887,11 +930,12 @@ pub fn resolve_core_config(
 #[cfg(test)]
 mod tests {
     use super::{
-        migrate_yaml_value_to, parse_yaml_str, resolve_core_config, resolve_macos_config_dir,
-        resolve_windows_config_dir, ConfigError, ConfigStore, PersistentConfig,
-        PersistentConfigPatch, RestartRequiredField, CURRENT_SCHEMA_VERSION, DEFAULT_GAIN,
-        DEFAULT_GLASS_TRANSPARENCY, DEFAULT_LATENCY_THRESHOLD_MS, DEFAULT_NOISE_GATE_DB,
-        DEFAULT_PORT,
+        detect_windows_portable_dir, is_portable_mode, migrate_yaml_value_to, parse_yaml_str,
+        resolve_core_config, resolve_macos_config_dir, resolve_windows_config_dir,
+        resolve_windows_config_dir_with_exe, ConfigError, ConfigStore, PersistentConfig,
+        PersistentConfigPatch, RestartRequiredField, CONFIG_FILE_NAME, CURRENT_SCHEMA_VERSION,
+        DEFAULT_GAIN, DEFAULT_GLASS_TRANSPARENCY, DEFAULT_LATENCY_THRESHOLD_MS,
+        DEFAULT_NOISE_GATE_DB, DEFAULT_PORT,
     };
     use std::ffi::OsStr;
     use std::fs;
@@ -1278,5 +1322,101 @@ network:
                 RestartRequiredField::NetworkBindIp,
             ]
         );
+    }
+
+    #[test]
+    fn windows_portable_mode_activates_when_sibling_user_dir_exists() {
+        let dir = TempDirGuard::new("win-portable-on");
+        let exe_path = dir.path().join("SlowMic-Lite.exe");
+        let user_dir = dir.path().join("user");
+        fs::create_dir_all(&user_dir).unwrap();
+
+        assert_eq!(
+            detect_windows_portable_dir(Some(&exe_path)).as_deref(),
+            Some(user_dir.as_path())
+        );
+
+        // Portable mode succeeds even when APPDATA is unset or points elsewhere.
+        let (resolved_no_appdata, portable_no_appdata) =
+            resolve_windows_config_dir_with_exe(Some(&exe_path), None).unwrap();
+        assert!(portable_no_appdata);
+        assert_eq!(resolved_no_appdata, user_dir);
+
+        let (resolved_with_appdata, portable_with_appdata) = resolve_windows_config_dir_with_exe(
+            Some(&exe_path),
+            Some(OsStr::new(r"C:\Users\Alice\AppData\Roaming")),
+        )
+        .unwrap();
+        assert!(portable_with_appdata);
+        assert_eq!(resolved_with_appdata, user_dir);
+    }
+
+    #[test]
+    fn windows_portable_mode_falls_back_when_user_dir_absent_or_file() {
+        let dir = TempDirGuard::new("win-portable-off");
+        let exe_path = dir.path().join("SlowMic-Lite.exe");
+        let appdata = dir.path().join("appdata");
+
+        // Absent `user/` directory -> standard %APPDATA%\SlowMic.
+        assert_eq!(detect_windows_portable_dir(Some(&exe_path)), None);
+        let (resolved_absent, portable_absent) =
+            resolve_windows_config_dir_with_exe(Some(&exe_path), Some(appdata.as_os_str()))
+                .unwrap();
+        assert!(!portable_absent);
+        assert_eq!(resolved_absent, appdata.join("SlowMic"));
+
+        // Plain file named `user` (not a directory) -> still falls back to %APPDATA%\SlowMic.
+        fs::write(dir.path().join("user"), b"not-a-dir").unwrap();
+        assert_eq!(detect_windows_portable_dir(Some(&exe_path)), None);
+        let (resolved_file, portable_file) =
+            resolve_windows_config_dir_with_exe(Some(&exe_path), Some(appdata.as_os_str()))
+                .unwrap();
+        assert!(!portable_file);
+        assert_eq!(resolved_file, appdata.join("SlowMic"));
+
+        // Missing exe_path -> falls back cleanly to %APPDATA%\SlowMic.
+        let (resolved_no_exe, portable_no_exe) =
+            resolve_windows_config_dir_with_exe(None, Some(appdata.as_os_str())).unwrap();
+        assert!(!portable_no_exe);
+        assert_eq!(resolved_no_exe, appdata.join("SlowMic"));
+    }
+
+    #[test]
+    fn windows_portable_config_store_roundtrips_without_touching_appdata() {
+        let dir = TempDirGuard::new("win-portable-roundtrip");
+        let exe_path = dir.path().join("SlowMic-Lite.exe");
+        let user_dir = dir.path().join("user");
+        let appdata_dir = dir.path().join("appdata");
+        fs::create_dir_all(&user_dir).unwrap();
+
+        let (config_dir, is_portable) =
+            resolve_windows_config_dir_with_exe(Some(&exe_path), Some(appdata_dir.as_os_str()))
+                .unwrap();
+        assert!(is_portable);
+
+        let store = ConfigStore::new(config_dir.join(CONFIG_FILE_NAME));
+        let mut cfg = PersistentConfig::default();
+        cfg.appearance.language = "ko".to_string();
+        cfg.network.port = 9443;
+        store.save(&cfg).unwrap();
+
+        assert!(user_dir.join("config.yaml").exists());
+        assert!(!appdata_dir.join("SlowMic").exists());
+
+        let reloaded = store.load_or_default().unwrap();
+        assert!(reloaded.existed);
+        assert_eq!(reloaded.config, cfg);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_is_never_portable_mode() {
+        assert!(!is_portable_mode());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_windows_portable_mode_helper_compiles() {
+        let _ = is_portable_mode();
     }
 }

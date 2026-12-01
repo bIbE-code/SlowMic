@@ -14,11 +14,11 @@ mod runtime;
 
 pub use crate::update_check::{check_for_update, releases_url, UpdateCheckOutcome};
 pub use config::{
-    default_config_dir, default_config_path, resolve_core_config, AppearanceConfig, AudioConfig,
-    ConfigError, ConfigLoadResult, ConfigStore, ConfigUpdateResult, NetworkConfig,
-    PersistentConfig, PersistentConfigPatch, RestartRequiredField, CURRENT_SCHEMA_VERSION,
-    DEFAULT_GAIN, DEFAULT_GLASS_TRANSPARENCY, DEFAULT_LATENCY_THRESHOLD_MS, DEFAULT_NOISE_GATE_DB,
-    DEFAULT_PORT, GLASS_TRANSPARENCY_MAX, GLASS_TRANSPARENCY_MIN,
+    default_config_dir, default_config_path, is_portable_mode, resolve_core_config,
+    AppearanceConfig, AudioConfig, ConfigError, ConfigLoadResult, ConfigStore, ConfigUpdateResult,
+    NetworkConfig, PersistentConfig, PersistentConfigPatch, RestartRequiredField,
+    CURRENT_SCHEMA_VERSION, DEFAULT_GAIN, DEFAULT_GLASS_TRANSPARENCY, DEFAULT_LATENCY_THRESHOLD_MS,
+    DEFAULT_NOISE_GATE_DB, DEFAULT_PORT, GLASS_TRANSPARENCY_MAX, GLASS_TRANSPARENCY_MIN,
 };
 pub use events::{
     noise_gate_db_to_linear, noise_gate_linear_to_db, AppCapabilities, AppEdition, AudioLevel,
