@@ -3,7 +3,7 @@
 //! Owns the on-disk YAML schema, validation bounds, OS config directory
 //! resolution (Windows `%APPDATA%\QuicMic\config.yaml` and macOS
 //! `~/Library/Application Support/QuicMic/config.yaml`), schema versioning and
-//! migration hooks, atomic saves, and CLI-over-YAML precedence resolution.
+//! migration hooks, atomic saves, and `CoreConfig` resolution.
 //!
 //! Filesystem I/O lives strictly here — never on audio/network hot paths or
 //! inside `run_core_supervisor`. Ephemeral secrets (session tokens, pairing
@@ -37,7 +37,7 @@ pub const GLASS_TRANSPARENCY_MIN: u8 = 0;
 pub const GLASS_TRANSPARENCY_MAX: u8 = 100;
 pub const DEFAULT_GLASS_TRANSPARENCY: u8 = 30;
 
-/// Default audio/network values matching the built-in CLI & Core defaults.
+/// Default audio/network values matching the built-in Core defaults.
 pub const DEFAULT_PORT: u16 = 8443;
 pub const DEFAULT_NOISE_GATE_DB: f32 = -50.0;
 pub const DEFAULT_GAIN: f32 = 1.0;
@@ -855,68 +855,29 @@ fn collect_unknown_nested(
     }
 }
 
-/// Explicit CLI overrides applied on top of [`PersistentConfig`].
-///
-/// Precedence rule: built-in defaults < YAML configuration < explicit CLI flags.
-#[derive(Debug, Clone, Default)]
-pub struct CliOverrides {
-    pub port: Option<u16>,
-    pub device: Option<String>,
-    pub ip: Option<String>,
-    pub pin: Option<String>,
-    pub dump_certs: bool,
-    pub noise_gate_db: Option<f32>,
-    pub gain: Option<f32>,
-    pub latency_threshold_ms: Option<u32>,
-    /// When `true`, explicitly disables the startup update check even if YAML enabled it.
-    pub no_update_check: bool,
-    pub language: Option<String>,
-}
-
-/// Merge persisted YAML settings with explicit CLI overrides into a [`CoreConfig`].
+/// Resolve persisted YAML settings into a runtime [`CoreConfig`].
 pub fn resolve_core_config(
     persisted: &PersistentConfig,
-    overrides: &CliOverrides,
     log_buffer: Option<CoreLogBuffer>,
 ) -> anyhow::Result<CoreConfig> {
     persisted.validate()?;
 
-    let ip = match overrides
-        .ip
-        .as_deref()
-        .or(persisted.network.bind_ip.as_deref())
-    {
+    let ip = match persisted.network.bind_ip.as_deref() {
         Some(raw) => Some(parse_ip_arg(raw)?),
         None => None,
     };
 
-    let raw_lang = overrides
-        .language
-        .as_deref()
-        .unwrap_or(&persisted.appearance.language);
-    let language = global_catalog().resolve_language(raw_lang)?;
+    let language = global_catalog().resolve_language(&persisted.appearance.language)?;
 
     Ok(CoreConfig {
-        port: overrides.port.unwrap_or(persisted.network.port),
-        device: overrides
-            .device
-            .clone()
-            .or_else(|| persisted.audio.device.clone()),
+        port: persisted.network.port,
+        device: persisted.audio.device.clone(),
         ip,
-        pin: overrides.pin.clone(),
-        dump_certs: overrides.dump_certs,
-        noise_gate_db: overrides
-            .noise_gate_db
-            .unwrap_or(persisted.audio.noise_gate_db),
-        gain: overrides.gain.unwrap_or(persisted.audio.gain),
-        latency_threshold_ms: overrides
-            .latency_threshold_ms
-            .unwrap_or(persisted.audio.latency_threshold_ms),
-        enable_update_check: if overrides.no_update_check {
-            false
-        } else {
-            persisted.network.enable_update_check
-        },
+        pin: None,
+        noise_gate_db: persisted.audio.noise_gate_db,
+        gain: persisted.audio.gain,
+        latency_threshold_ms: persisted.audio.latency_threshold_ms,
+        enable_update_check: persisted.network.enable_update_check,
         glass_transparency: persisted.appearance.glass_transparency,
         language,
         log_buffer,
@@ -927,7 +888,7 @@ pub fn resolve_core_config(
 mod tests {
     use super::{
         migrate_yaml_value_to, parse_yaml_str, resolve_core_config, resolve_macos_config_dir,
-        resolve_windows_config_dir, CliOverrides, ConfigError, ConfigStore, PersistentConfig,
+        resolve_windows_config_dir, ConfigError, ConfigStore, PersistentConfig,
         PersistentConfigPatch, RestartRequiredField, CURRENT_SCHEMA_VERSION, DEFAULT_GAIN,
         DEFAULT_GLASS_TRANSPARENCY, DEFAULT_LATENCY_THRESHOLD_MS, DEFAULT_NOISE_GATE_DB,
         DEFAULT_PORT,
@@ -1194,7 +1155,7 @@ network:
     }
 
     #[test]
-    fn cli_overrides_take_precedence_over_yaml_while_omitted_flags_keep_yaml() {
+    fn resolve_core_config_maps_all_persisted_fields() {
         let mut persisted = PersistentConfig::default();
         persisted.appearance.glass_transparency = 60;
         persisted.appearance.language = "ko".to_string();
@@ -1204,27 +1165,19 @@ network:
         persisted.audio.latency_threshold_ms = 240;
         persisted.network.port = 9000;
         persisted.network.bind_ip = Some("127.0.0.1".to_string());
-        persisted.network.enable_update_check = false;
+        persisted.network.enable_update_check = true;
 
-        let overrides = CliOverrides {
-            port: Some(9443),
-            noise_gate_db: Some(-60.0),
-            language: Some("en".to_string()),
-            ..Default::default()
-        };
-
-        let resolved = resolve_core_config(&persisted, &overrides, None).unwrap();
-        // CLI overrides win:
-        assert_eq!(resolved.port, 9443);
-        assert_eq!(resolved.noise_gate_db, -60.0);
-        assert_eq!(resolved.language, "en");
-        // Omitted CLI flags retain YAML values:
+        let resolved = resolve_core_config(&persisted, None).unwrap();
+        assert_eq!(resolved.port, 9000);
         assert_eq!(resolved.device.as_deref(), Some("YAML Device"));
+        assert_eq!(resolved.ip, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(resolved.pin, None);
+        assert_eq!(resolved.noise_gate_db, -35.0);
         assert_eq!(resolved.gain, 2.5);
         assert_eq!(resolved.latency_threshold_ms, 240);
-        assert_eq!(resolved.ip, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        assert!(!resolved.enable_update_check);
+        assert!(resolved.enable_update_check);
         assert_eq!(resolved.glass_transparency, 60);
+        assert_eq!(resolved.language, "ko");
     }
 
     #[test]

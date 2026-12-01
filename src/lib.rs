@@ -1,8 +1,7 @@
 //! QuicMic library crate exposing the UI-agnostic `core` boundary.
 //!
 //! Internal subsystems (`audio`, `server`, `tls`, `update_check`) remain
-//! private to the library so host adapters (the temporary terminal binary in
-//! `src/main.rs` and the planned Tauri v2 desktop shell) interact exclusively
+//! private to the library so the Tauri v2 desktop shell interacts exclusively
 //! through `quicmic::core`.
 
 mod audio;

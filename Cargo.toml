@@ -8,22 +8,7 @@ readme = "README.md"
 keywords = ["microphone", "audio", "webtransport", "streaming", "lan"]
 categories = ["multimedia::audio", "network-programming", "web-programming"]
 repository = "https://github.com/bIbE-code/QuicMic"
-# Keep the published crate lean: ship only what `cargo install` needs (src/ + the
-# embedded web/ assets + docs). Dev/release tooling, screenshots, AGENTS.md, and
-# the lockfile are excluded from the package.
-exclude = [
-    "assets/",
-    ".github/",
-    "AGENTS.md",
-    "Cargo.lock",
-    "dist-workspace.toml",
-    "about.toml",
-    "about.hbs",
-    "cliff.toml",
-    ".gitignore",
-    "src-tauri/",
-    "desktop-ui/",
-]
+publish = false
 
 [dependencies]
 # Web framework & transport
@@ -40,7 +25,6 @@ wtransport = { version = "0.7.1", features = ["self-signed"] }
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",
-    "signal",
     "time",
     "sync",
     "fs",
@@ -81,8 +65,7 @@ parking_lot = "0.12"
 # Networking & utilities
 local-ip-address = "0.6"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-clap = { version = "4", features = ["derive", "env"] }
+tracing-subscriber = "0.3"
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -91,7 +74,6 @@ rust-embed = "8.11.0"
 mime_guess = "2.0"
 anyhow = "1"
 http = "1"
-qr2term = "0.3"
 
 [dev-dependencies]
 # `tower`'s `util` feature provides `ServiceExt::oneshot`, used to drive the axum
@@ -103,11 +85,6 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-
-# The profile that 'dist' will build with
-[profile.dist]
-inherits = "release"
-lto = "thin"
 
 [workspace]
 members = [".", "src-tauri"]

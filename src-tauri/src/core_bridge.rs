@@ -26,10 +26,9 @@ use parking_lot::RwLock;
 use qrcode::render::svg;
 use qrcode::QrCode;
 use quicmic::core::{
-    check_for_update, list_output_devices, resolve_core_config, CliOverrides, ConfigStore,
-    ConfigUpdateResult, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
-    CoreLogEntry, CoreRuntime, CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch,
-    UpdateCheckOutcome,
+    check_for_update, list_output_devices, resolve_core_config, ConfigStore, ConfigUpdateResult,
+    CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer, CoreLogEntry, CoreRuntime,
+    CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch, UpdateCheckOutcome,
 };
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -352,23 +351,19 @@ impl CoreController {
         let persisted = self.persisted_config.read().clone();
         // Desktop checks for updates manually from Settings; never auto-check on startup
         // even if a legacy config.yaml still carries `enable_update_check: true`.
-        let overrides = CliOverrides {
-            no_update_check: true,
-            ..CliOverrides::default()
+        let mut core_config = match resolve_core_config(&persisted, Some(self.log_buffer.clone())) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                let msg = format!("{err:#}");
+                error!("Failed to resolve Core configuration: {msg}");
+                *self.runtime_error.write() = Some(msg.clone());
+                *self.status.write() = DesktopCoreStatus::Failed;
+                *slot = CoreSlot::Failed(msg);
+                self.emit_status_snapshot();
+                return self.snapshot();
+            }
         };
-        let core_config =
-            match resolve_core_config(&persisted, &overrides, Some(self.log_buffer.clone())) {
-                Ok(cfg) => cfg,
-                Err(err) => {
-                    let msg = format!("{err:#}");
-                    error!("Failed to resolve Core configuration: {msg}");
-                    *self.runtime_error.write() = Some(msg.clone());
-                    *self.status.write() = DesktopCoreStatus::Failed;
-                    *slot = CoreSlot::Failed(msg);
-                    self.emit_status_snapshot();
-                    return self.snapshot();
-                }
-            };
+        core_config.enable_update_check = false;
 
         match self.factory.start(core_config).await {
             Ok(core) => {

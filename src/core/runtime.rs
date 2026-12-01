@@ -51,8 +51,6 @@ pub struct CoreConfig {
     pub ip: Option<IpAddr>,
     /// Optional 6-digit pairing PIN (randomly generated when `None`).
     pub pin: Option<String>,
-    /// Export generated TLS certificates to `certs/` for debugging.
-    pub dump_certs: bool,
     /// Initial noise-gate threshold in dB (`-100.0` = disabled, `0.0` = max).
     pub noise_gate_db: f32,
     /// Initial linear gain multiplier (`1.0` = unity).
@@ -77,7 +75,6 @@ impl Default for CoreConfig {
             device: None,
             ip: None,
             pin: None,
-            dump_certs: false,
             noise_gate_db: DEFAULT_NOISE_GATE_DB,
             gain: DEFAULT_GAIN,
             latency_threshold_ms: DEFAULT_LATENCY_THRESHOLD_MS,
@@ -500,7 +497,7 @@ impl CoreRuntime {
         };
 
         // Generate in-memory ECDSA P-256 TLS identity.
-        let (wt_identity, identity) = match tls::generate_identity(lan_ip, config.dump_certs) {
+        let (wt_identity, identity) = match tls::generate_identity(lan_ip) {
             Ok(pair) => pair,
             Err(err) => {
                 let audio_res = audio_supervisor.shutdown();
@@ -1018,7 +1015,6 @@ mod tests {
             device: None,
             ip: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             pin: Some("123456".to_string()),
-            dump_certs: false,
             noise_gate_db: -50.0,
             gain: 1.0,
             latency_threshold_ms: 150,
@@ -1387,7 +1383,7 @@ mod tests {
 
     #[tokio::test]
     async fn core_starts_with_default_persisted_config() {
-        use crate::core::config::{resolve_core_config, CliOverrides, ConfigStore};
+        use crate::core::config::{resolve_core_config, ConfigStore};
         use std::sync::atomic::AtomicU64;
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1400,14 +1396,11 @@ mod tests {
         let store = ConfigStore::new(path);
         let loaded = store.load_or_default().unwrap();
 
-        let overrides = CliOverrides {
-            port: Some(0),
-            ip: Some("127.0.0.1".to_string()),
-            pin: Some("123456".to_string()),
-            no_update_check: true,
-            ..Default::default()
-        };
-        let cfg = resolve_core_config(&loaded.config, &overrides, None).unwrap();
+        let mut cfg = resolve_core_config(&loaded.config, None).unwrap();
+        cfg.port = 0;
+        cfg.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg.pin = Some("123456".to_string());
+        cfg.enable_update_check = false;
 
         let init_count = Arc::new(AtomicUsize::new(0));
         let shutdown_called = Arc::new(AtomicBool::new(false));
@@ -1430,9 +1423,7 @@ mod tests {
 
     #[tokio::test]
     async fn core_starts_with_persisted_yaml_settings() {
-        use crate::core::config::{
-            resolve_core_config, CliOverrides, ConfigStore, PersistentConfig,
-        };
+        use crate::core::config::{resolve_core_config, ConfigStore, PersistentConfig};
         use std::sync::atomic::AtomicU64;
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1453,14 +1444,11 @@ mod tests {
         store.save(&persisted).unwrap();
 
         let loaded = store.load_or_default().unwrap();
-        let overrides = CliOverrides {
-            port: Some(0),
-            ip: Some("127.0.0.1".to_string()),
-            pin: Some("123456".to_string()),
-            no_update_check: true,
-            ..Default::default()
-        };
-        let cfg = resolve_core_config(&loaded.config, &overrides, None).unwrap();
+        let mut cfg = resolve_core_config(&loaded.config, None).unwrap();
+        cfg.port = 0;
+        cfg.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg.pin = Some("123456".to_string());
+        cfg.enable_update_check = false;
 
         let init_count = Arc::new(AtomicUsize::new(0));
         let shutdown_called = Arc::new(AtomicBool::new(false));
@@ -1486,9 +1474,7 @@ mod tests {
 
     #[tokio::test]
     async fn config_store_update_and_save_updates_live_core_and_persists() {
-        use crate::core::config::{
-            resolve_core_config, CliOverrides, ConfigStore, PersistentConfigPatch,
-        };
+        use crate::core::config::{resolve_core_config, ConfigStore, PersistentConfigPatch};
         use std::sync::atomic::AtomicU64;
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1501,14 +1487,11 @@ mod tests {
         let store = ConfigStore::new(path);
         let initial = store.load_or_default().unwrap().config;
 
-        let overrides = CliOverrides {
-            port: Some(0),
-            ip: Some("127.0.0.1".to_string()),
-            pin: Some("123456".to_string()),
-            no_update_check: true,
-            ..Default::default()
-        };
-        let cfg = resolve_core_config(&initial, &overrides, None).unwrap();
+        let mut cfg = resolve_core_config(&initial, None).unwrap();
+        cfg.port = 0;
+        cfg.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg.pin = Some("123456".to_string());
+        cfg.enable_update_check = false;
 
         let init_count = Arc::new(AtomicUsize::new(0));
         let shutdown_called = Arc::new(AtomicBool::new(false));
@@ -1566,9 +1549,7 @@ mod tests {
 
     #[tokio::test]
     async fn language_preference_survives_core_restart() {
-        use crate::core::config::{
-            resolve_core_config, CliOverrides, ConfigStore, PersistentConfigPatch,
-        };
+        use crate::core::config::{resolve_core_config, ConfigStore, PersistentConfigPatch};
         use std::sync::atomic::AtomicU64;
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1581,17 +1562,15 @@ mod tests {
         let store = ConfigStore::new(path);
         let initial = store.load_or_default().unwrap().config;
 
-        let overrides = CliOverrides {
-            port: Some(0),
-            ip: Some("127.0.0.1".to_string()),
-            pin: Some("123456".to_string()),
-            no_update_check: true,
-            ..Default::default()
-        };
+        let mut cfg1 = resolve_core_config(&initial, None).unwrap();
+        cfg1.port = 0;
+        cfg1.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg1.pin = Some("123456".to_string());
+        cfg1.enable_update_check = false;
 
         // First run: start with English, switch to Korean and persist, then shut down.
         let rt1 = CoreRuntime::start_with_audio(
-            resolve_core_config(&initial, &overrides, None).unwrap(),
+            cfg1,
             mock_audio_starter(
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(AtomicBool::new(false)),
@@ -1613,10 +1592,16 @@ mod tests {
             .unwrap();
         rt1.shutdown().await.unwrap();
 
-        // Second run: reload from disk without CLI language override -> starts in Korean.
+        // Second run: reload from disk -> starts in Korean.
         let reloaded = store.load_or_default().unwrap().config;
+        let mut cfg2 = resolve_core_config(&reloaded, None).unwrap();
+        cfg2.port = 0;
+        cfg2.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg2.pin = Some("123456".to_string());
+        cfg2.enable_update_check = false;
+
         let rt2 = CoreRuntime::start_with_audio(
-            resolve_core_config(&reloaded, &overrides, None).unwrap(),
+            cfg2,
             mock_audio_starter(
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(AtomicBool::new(false)),

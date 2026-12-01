@@ -6,10 +6,6 @@ description = "Minimal Tauri 2 desktop shell for QuicMic"
 license = "GPL-3.0-or-later"
 publish = false
 
-# Exclude the Tauri desktop shell from the existing CLI cargo-dist pipeline.
-[package.metadata.dist]
-dist = false
-
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

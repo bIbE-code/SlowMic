@@ -1,6 +1,5 @@
 {
   "update.available": "A new version of QuicMic ({version}) is available.",
-  "qr.unavailable": "Could not render QR code in terminal: {reason}",
   "audio.mic_interrupted": "Client microphone was interrupted.",
   "audio.mic_resumed": "Client microphone recovered.",
   "language.changed": "Display language changed to {language}."
