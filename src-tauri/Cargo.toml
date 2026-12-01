@@ -1,16 +1,20 @@
 [package]
-name = "quicmic-desktop"
-version = "0.2.5"
+name = "slowmic-desktop"
+version = "0.1.0"
 edition = "2021"
-description = "Minimal Tauri 2 desktop shell for QuicMic"
+description = "Minimal Tauri 2 desktop shell for SlowMic"
 license = "GPL-3.0-or-later"
 publish = false
+
+[features]
+default = []
+slow = ["slowmic/slow"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-quicmic = { path = ".." }
+slowmic = { path = ".." }
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 window-vibrancy = "0.8"
 tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }

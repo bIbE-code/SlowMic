@@ -1,8 +1,8 @@
-//! Persistent YAML configuration management for QuicMic Core.
+//! Persistent YAML configuration management for SlowMic Core.
 //!
 //! Owns the on-disk YAML schema, validation bounds, OS config directory
-//! resolution (Windows `%APPDATA%\QuicMic\config.yaml` and macOS
-//! `~/Library/Application Support/QuicMic/config.yaml`), schema versioning and
+//! resolution (Windows `%APPDATA%\SlowMic\config.yaml` and macOS
+//! `~/Library/Application Support/SlowMic/config.yaml`), schema versioning and
 //! migration hooks, atomic saves, and `CoreConfig` resolution.
 //!
 //! Filesystem I/O lives strictly here — never on audio/network hot paths or
@@ -43,7 +43,7 @@ pub const DEFAULT_NOISE_GATE_DB: f32 = -50.0;
 pub const DEFAULT_GAIN: f32 = 1.0;
 pub const DEFAULT_LATENCY_THRESHOLD_MS: u32 = 150;
 
-const CONFIG_APP_DIR: &str = "QuicMic";
+const CONFIG_APP_DIR: &str = "SlowMic";
 const CONFIG_FILE_NAME: &str = "config.yaml";
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -286,7 +286,7 @@ impl std::error::Error for ConfigError {
 
 impl PersistentConfig {
     /// Normalize derived fields (e.g. canonicalize language codes) and validate
-    /// every user-configurable setting against QuicMic's documented ranges.
+    /// every user-configurable setting against SlowMic's documented ranges.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(ConfigError::Validation {
@@ -450,7 +450,7 @@ impl PersistentConfig {
     }
 }
 
-/// Resolve the Windows configuration directory (`%APPDATA%\QuicMic`).
+/// Resolve the Windows configuration directory (`%APPDATA%\SlowMic`).
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn resolve_windows_config_dir(appdata: Option<&OsStr>) -> Result<PathBuf, ConfigError> {
     let base = appdata
@@ -459,7 +459,7 @@ pub(crate) fn resolve_windows_config_dir(appdata: Option<&OsStr>) -> Result<Path
     Ok(PathBuf::from(base).join(CONFIG_APP_DIR))
 }
 
-/// Resolve the macOS configuration directory (`$HOME/Library/Application Support/QuicMic`).
+/// Resolve the macOS configuration directory (`$HOME/Library/Application Support/SlowMic`).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn resolve_macos_config_dir(home: Option<&OsStr>) -> Result<PathBuf, ConfigError> {
     let base = home
@@ -471,9 +471,9 @@ pub(crate) fn resolve_macos_config_dir(home: Option<&OsStr>) -> Result<PathBuf, 
         .join(CONFIG_APP_DIR))
 }
 
-/// Return the OS-appropriate QuicMic configuration directory:
-/// - Windows: `%APPDATA%\QuicMic`
-/// - macOS: `~/Library/Application Support/QuicMic`
+/// Return the OS-appropriate SlowMic configuration directory:
+/// - Windows: `%APPDATA%\SlowMic`
+/// - macOS: `~/Library/Application Support/SlowMic`
 pub fn default_config_dir() -> Result<PathBuf, ConfigError> {
     #[cfg(target_os = "windows")]
     {
@@ -485,7 +485,7 @@ pub fn default_config_dir() -> Result<PathBuf, ConfigError> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        compile_error!("QuicMic only supports Windows and macOS.");
+        compile_error!("SlowMic only supports Windows and macOS.");
     }
 }
 
@@ -555,7 +555,7 @@ impl ConfigStore {
             source,
         })?;
         let rendered = format!(
-            "# QuicMic persistent configuration (schema_version: {CURRENT_SCHEMA_VERSION})\n\
+            "# SlowMic persistent configuration (schema_version: {CURRENT_SCHEMA_VERSION})\n\
              # appearance.glass_transparency: 0 = fully opaque, 100 = fully transparent\n\
              {body}"
         );
@@ -907,7 +907,7 @@ mod tests {
         fn new(label: &str) -> Self {
             let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "quicmic-config-test-{}-{}-{seq}",
+                "slowmic-config-test-{}-{}-{seq}",
                 label,
                 std::process::id()
             ));
@@ -1186,14 +1186,14 @@ network:
             .unwrap();
         assert_eq!(
             win,
-            PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("QuicMic")
+            PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("SlowMic")
         );
         assert!(resolve_windows_config_dir(None).is_err());
 
         let mac = resolve_macos_config_dir(Some(OsStr::new("/Users/alice"))).unwrap();
         assert_eq!(
             mac,
-            PathBuf::from("/Users/alice/Library/Application Support/QuicMic")
+            PathBuf::from("/Users/alice/Library/Application Support/SlowMic")
         );
         assert!(resolve_macos_config_dir(Some(OsStr::new(""))).is_err());
     }

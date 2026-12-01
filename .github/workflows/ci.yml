@@ -85,18 +85,18 @@ jobs:
         run: cargo test
 
       - name: Check Desktop Crate
-        run: cargo check -p quicmic-desktop
+        run: cargo check -p slowmic-desktop
 
       - name: Clippy Desktop Crate
-        run: cargo clippy -p quicmic-desktop --all-targets --all-features -- -D warnings
+        run: cargo clippy -p slowmic-desktop --all-targets --all-features -- -D warnings
 
       - name: Test Desktop Crate
-        run: cargo test -p quicmic-desktop
+        run: cargo test -p slowmic-desktop
 
       - name: Verify Ring-Only Desktop Dependencies
         shell: bash
         run: |
-          if cargo tree -p quicmic-desktop --edges normal | grep -E "aws-lc|alsa"; then
-            echo "Forbidden dependency detected in quicmic-desktop dependency tree" >&2
+          if cargo tree -p slowmic-desktop --edges normal | grep -E "aws-lc|alsa"; then
+            echo "Forbidden dependency detected in slowmic-desktop dependency tree" >&2
             exit 1
           fi

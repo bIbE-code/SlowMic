@@ -1,8 +1,8 @@
-//! QuicMic library crate exposing the UI-agnostic `core` boundary.
+//! SlowMic library crate exposing the UI-agnostic `core` boundary.
 //!
 //! Internal subsystems (`audio`, `server`, `tls`, `update_check`) remain
 //! private to the library so the Tauri v2 desktop shell interacts exclusively
-//! through `quicmic::core`.
+//! through `slowmic::core`.
 
 mod audio;
 pub mod core;

@@ -427,7 +427,7 @@ pub(super) async fn handle_ca_download(State(state): State<AppState>) -> impl In
     );
     headers.insert(
         http::header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"quicmic-ca.cer\""),
+        HeaderValue::from_static("attachment; filename=\"slowmic-ca.cer\""),
     );
 
     (headers, state.tls_identity.cert_der.clone())

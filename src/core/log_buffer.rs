@@ -219,14 +219,14 @@ mod tests {
         let (tx, mut rx) = broadcast::channel(8);
         buf.attach_event_sender(tx);
 
-        let pushed = buf.push(CoreLogLevel::Warn, "quicmic::server".into(), "hello".into());
+        let pushed = buf.push(CoreLogLevel::Warn, "slowmic::server".into(), "hello".into());
         match rx.try_recv().unwrap() {
             CoreEvent::Log { entry } => assert_eq!(entry, pushed),
             other => panic!("expected CoreEvent::Log, got {other:?}"),
         }
 
         buf.detach_event_sender();
-        buf.push(CoreLogLevel::Info, "quicmic::server".into(), "after".into());
+        buf.push(CoreLogLevel::Info, "slowmic::server".into(), "after".into());
         assert!(rx.try_recv().is_err());
     }
 }

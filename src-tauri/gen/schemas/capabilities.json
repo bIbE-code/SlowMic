@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Minimal desktop window capability for QuicMic","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-hide","positioner:default"]}}
+{"default":{"identifier":"default","description":"Minimal desktop window capability for SlowMic","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-hide","positioner:default"]}}

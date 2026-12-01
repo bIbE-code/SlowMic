@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use quicmic::core::{
+use slowmic::core::{
     ConfigUpdateResult, CoreLogEntry, PersistentConfig, PersistentConfigPatch, UpdateCheckOutcome,
 };
 use tauri::{AppHandle, State, WebviewWindow};

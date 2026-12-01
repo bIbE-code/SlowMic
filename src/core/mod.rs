@@ -1,4 +1,4 @@
-//! UI-agnostic QuicMic Core.
+//! UI-agnostic SlowMic Core.
 //!
 //! Owns the application lifecycle, networking servers, audio output supervisor,
 //! connection/pairing state, runtime settings, event broadcasting, and recent
@@ -21,9 +21,9 @@ pub use config::{
     DEFAULT_PORT, GLASS_TRANSPARENCY_MAX, GLASS_TRANSPARENCY_MIN,
 };
 pub use events::{
-    noise_gate_db_to_linear, noise_gate_linear_to_db, AudioLevel, ClientTransport, CoreEvent,
-    CoreLifecycle, CoreLogEntry, CoreLogLevel, CoreSettings, CoreSettingsUpdate, CoreSnapshot,
-    CoreStats, UpdateInfo, NOISE_GATE_DB_MAX, NOISE_GATE_DB_MIN,
+    noise_gate_db_to_linear, noise_gate_linear_to_db, AppCapabilities, AppEdition, AudioLevel,
+    BuildInfo, ClientTransport, CoreEvent, CoreLifecycle, CoreLogEntry, CoreLogLevel, CoreSettings,
+    CoreSettingsUpdate, CoreSnapshot, CoreStats, UpdateInfo, NOISE_GATE_DB_MAX, NOISE_GATE_DB_MIN,
 };
 pub use i18n::{
     global_catalog, normalize_language_code, I18nCatalog, I18nError, Localizer, DEFAULT_LANGUAGE,

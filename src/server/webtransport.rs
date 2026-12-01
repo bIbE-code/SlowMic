@@ -201,7 +201,7 @@ pub async fn run_webtransport_server(
 
     // The accept future has been dropped before closing the endpoint.
     // This avoids Endpoint::accept() panicking when the endpoint is closed.
-    endpoint.close(VarInt::from_u32(0), b"QuicMic server shutting down");
+    endpoint.close(VarInt::from_u32(0), b"SlowMic server shutting down");
 
     endpoint.wait_idle().await;
 
@@ -237,7 +237,7 @@ async fn handle_session(
         // Never log the path itself: its first segment is the attempted token, and
         // client-supplied strings are not echoed into the log. The server-observed
         // address says *who* tried, and the validated sample rate (a number, absent
-        // if missing/invalid) hints *what* tried: a real (e.g. stale) QuicMic tab
+        // if missing/invalid) hints *what* tried: a real (e.g. stale) SlowMic tab
         // always sends `sr`, a scanner typically does not.
         warn!(
             authority = %session_request.remote_address(),

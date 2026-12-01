@@ -26,7 +26,7 @@ fn is_unusable_lan_addr(ip: IpAddr) -> bool {
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 // Link-local IPv6 needs a zone id to route and is explicitly out
-                // of scope for QuicMic's pairing URL.
+                // of scope for SlowMic's pairing URL.
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }

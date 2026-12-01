@@ -148,7 +148,7 @@ const DEFAULT_DEVICE: &str = "CABLE Input";
 const DEFAULT_DEVICE: &str = "BlackHole";
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-compile_error!("QuicMic only supports Windows and macOS.");
+compile_error!("SlowMic only supports Windows and macOS.");
 
 /// Find an output device by name substring (case-insensitive).
 /// Falls back to the platform-specific default virtual device if no explicit name is given.

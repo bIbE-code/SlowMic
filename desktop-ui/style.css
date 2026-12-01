@@ -755,3 +755,7 @@ html.platform-macos select.input {
 html.platform-macos .vu-track {
   background: rgba(13, 16, 22, 0.82);
 }
+
+html.edition-lite .slow-only {
+  display: none !important;
+}

@@ -1,11 +1,11 @@
 name: Bug report
-description: Report a problem with QuicMic
+description: Report a problem with SlowMic
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for filing a bug! The **server terminal logs** and the **phone's browser console logs** are by far the most useful — please include them if you can.
+        Thanks for filing a bug! The **desktop Logs tab output** and the **phone's browser console logs** are by far the most useful — please include them if you can.
   - type: textarea
     id: description
     attributes:
@@ -18,7 +18,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Run `quicmic ...`
+        1. Launch SlowMic Lite (desktop app)
         2. On the phone, open / scan ...
         3. Tap ...
         4. See ...
@@ -34,7 +34,7 @@ body:
   - type: dropdown
     id: server-os
     attributes:
-      label: Server OS (the PC running QuicMic)
+      label: Server OS (the PC running SlowMic)
       options:
         - Windows
         - macOS
@@ -43,8 +43,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: QuicMic version
-      description: From the startup banner or `quicmic --version`.
+      label: SlowMic version
+      description: Edition and version (e.g. SlowMic Lite 0.1.0).
       placeholder: "0.1.0"
     validations:
       required: true
@@ -78,7 +78,7 @@ body:
     id: server-logs
     attributes:
       label: Server logs
-      description: Output from the QuicMic terminal. For more detail, run with `RUST_LOG=debug`.
+      description: Output from the SlowMic desktop Logs tab (or `RUST_LOG=debug`).
       render: text
     validations:
       required: false
@@ -86,7 +86,7 @@ body:
     id: client-logs
     attributes:
       label: Browser console logs
-      description: From the phone's browser console (on iOS, via Safari Web Inspector). QuicMic's logs are tagged, e.g. `[transport]`, `[reconnect]`, `[stats]`.
+      description: From the phone's browser console (on iOS, via Safari Web Inspector). SlowMic's logs are tagged, e.g. `[transport]`, `[reconnect]`, `[stats]`.
       render: text
     validations:
       required: false

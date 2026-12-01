@@ -23,7 +23,7 @@ use tokio_rustls::TlsConnector;
 /// canonical repository name exactly: GitHub 301-redirects a wrong-case path to
 /// the canonical one, and `fetch_latest_tag` follows only a single redirect, so a
 /// mismatch would capture the case-fix redirect instead of the release tag.
-const REPO: &str = "bIbE-code/QuicMic";
+const REPO: &str = "bIbE-code/SlowMic";
 
 /// Overall budget for the whole check, so a slow or black-holed network can never
 /// keep the background task alive indefinitely.
@@ -195,7 +195,7 @@ async fn fetch_latest_tag() -> anyhow::Result<Option<String>> {
     let request = format!(
         "GET /{REPO}/releases/latest HTTP/1.1\r\n\
          Host: github.com\r\n\
-         User-Agent: quicmic\r\n\
+         User-Agent: slowmic\r\n\
          Accept: */*\r\n\
          Connection: close\r\n\r\n"
     );
@@ -251,7 +251,7 @@ mod tests {
     fn releases_url_points_to_fork_repository() {
         assert_eq!(
             releases_url(),
-            "https://github.com/bIbE-code/QuicMic/releases"
+            "https://github.com/bIbE-code/SlowMic/releases"
         );
     }
 
@@ -275,27 +275,27 @@ mod tests {
     fn parses_release_location_header_variants() {
         assert_eq!(
             parse_release_tag_from_location(
-                "https://github.com/bIbE-code/QuicMic/releases/tag/v0.3.0"
+                "https://github.com/bIbE-code/SlowMic/releases/tag/v0.3.0"
             )
             .unwrap(),
             Some("v0.3.0".to_string())
         );
         assert_eq!(
             parse_release_tag_from_location(
-                "https://github.com/bIbE-code/QuicMic/releases/tag/v0.3.0/?utm=1"
+                "https://github.com/bIbE-code/SlowMic/releases/tag/v0.3.0/?utm=1"
             )
             .unwrap(),
             Some("v0.3.0".to_string())
         );
         // Repository exists with zero published releases yet.
         assert_eq!(
-            parse_release_tag_from_location("https://github.com/bIbE-code/QuicMic/releases")
+            parse_release_tag_from_location("https://github.com/bIbE-code/SlowMic/releases")
                 .unwrap(),
             None
         );
-        assert!(parse_release_tag_from_location("https://github.com/bIbE-code/quicmic").is_err());
+        assert!(parse_release_tag_from_location("https://github.com/bIbE-code/slowmic").is_err());
         assert!(parse_release_tag_from_location(
-            "https://github.com/bIbE-code/QuicMic/releases/tag/"
+            "https://github.com/bIbE-code/SlowMic/releases/tag/"
         )
         .is_err());
     }

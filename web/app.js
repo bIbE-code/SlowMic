@@ -1,5 +1,5 @@
 /**
- * QuicMic Client — Streams microphone audio to the PC server.
+ * SlowMic Client — Streams microphone audio to the PC server.
  *
  * Transport priority:
  *   1. WebTransport (unreliable datagrams over QUIC/UDP)
@@ -630,8 +630,13 @@ function applySettingsToUI(s) {
     }
 }
 
+const SETTINGS_STORAGE_KEY = 'slowmic_settings';
+const LEGACY_SETTINGS_STORAGE_KEY = 'quicmic_settings';
+
 function loadSettings() {
-    const saved = localStorage.getItem('quicmic_settings');
+    const saved =
+        localStorage.getItem(SETTINGS_STORAGE_KEY) ??
+        localStorage.getItem(LEGACY_SETTINGS_STORAGE_KEY);
     if (saved) {
         // The client (localStorage) is the source of truth, so a user's saved
         // settings survive a server restart: apply them and let the pair/renew sync
@@ -661,7 +666,7 @@ async function updateServerSettings() {
         latency_threshold: parseInt(lrSlider.value),
     };
 
-    localStorage.setItem('quicmic_settings', JSON.stringify(settings));
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
     sendGateToWorklet(); // keep the worklet's client-side gate in sync
     sendGainToWorklet(); // and the gain
 

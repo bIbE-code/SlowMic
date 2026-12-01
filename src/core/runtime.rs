@@ -381,7 +381,7 @@ pub struct CoreRuntime {
 }
 
 impl CoreRuntime {
-    /// Start QuicMic Core using the real `cpal` audio output supervisor.
+    /// Start SlowMic Core using the real `cpal` audio output supervisor.
     ///
     /// Returns only after audio output, HTTPS (TCP), and WebTransport (UDP)
     /// have all completed initialization. On any startup failure, partial
@@ -1388,7 +1388,7 @@ mod tests {
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "quicmic-rt-default-{}-{}",
+            "slowmic-rt-default-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1428,7 +1428,7 @@ mod tests {
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "quicmic-rt-persisted-{}-{}",
+            "slowmic-rt-persisted-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1479,7 +1479,7 @@ mod tests {
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "quicmic-rt-update-{}-{}",
+            "slowmic-rt-update-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1554,7 +1554,7 @@ mod tests {
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "quicmic-rt-restart-{}-{}",
+            "slowmic-rt-restart-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));

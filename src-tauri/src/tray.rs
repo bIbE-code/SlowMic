@@ -15,6 +15,8 @@ use tauri::AppHandle;
 use tauri::Wry;
 use tracing::warn;
 
+use slowmic::core::BuildInfo;
+
 use crate::appearance;
 use crate::core_bridge::{CoreController, DesktopCoreStatus};
 use crate::trigger_safe_app_exit;
@@ -65,9 +67,10 @@ impl TrayController {
 
     /// Refresh all tray labels immediately after a runtime language change.
     pub(crate) fn sync_language(&self, controller: &CoreController) {
+        let app_name = BuildInfo::current().display_name;
         let _ = self
             .show_item
-            .set_text(controller.translate("app.tray.show_ui"));
+            .set_text(controller.translate_with("app.tray.show_ui", &[("app", app_name)]));
         let _ = self
             .hide_item
             .set_text(controller.translate("app.tray.hide_ui"));
@@ -76,7 +79,7 @@ impl TrayController {
             .set_text(controller.translate("app.tray.restart_server"));
         let _ = self
             .exit_item
-            .set_text(controller.translate("app.tray.exit_app"));
+            .set_text(controller.translate_with("app.tray.exit_app", &[("app", app_name)]));
 
         let toggle_key = if self.server_is_running.load(Ordering::SeqCst) {
             "app.tray.stop_server"
@@ -95,10 +98,11 @@ pub(crate) fn setup_tray(
     controller: &Arc<CoreController>,
     last_resign_ms: Arc<AtomicU64>,
 ) -> tauri::Result<Arc<TrayController>> {
+    let app_name = BuildInfo::current().display_name;
     let show_item = MenuItem::with_id(
         app,
         MENU_SHOW_WINDOW,
-        controller.translate("app.tray.show_ui"),
+        controller.translate_with("app.tray.show_ui", &[("app", app_name)]),
         true,
         None::<&str>,
     )?;
@@ -128,7 +132,7 @@ pub(crate) fn setup_tray(
     let exit_item = MenuItem::with_id(
         app,
         MENU_EXIT_APP,
-        controller.translate("app.tray.exit_app"),
+        controller.translate_with("app.tray.exit_app", &[("app", app_name)]),
         true,
         None::<&str>,
     )?;
@@ -155,9 +159,9 @@ pub(crate) fn setup_tray(
         server_is_running: AtomicBool::new(false),
     });
 
-    let mut builder = TrayIconBuilder::with_id("quicmic-tray")
+    let mut builder = TrayIconBuilder::with_id("slowmic-tray")
         .menu(&menu)
-        .tooltip("QuicMic")
+        .tooltip(app_name)
         .show_menu_on_left_click(false);
 
     if let Some(icon) = app.default_window_icon().cloned() {

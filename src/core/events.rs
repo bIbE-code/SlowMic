@@ -8,13 +8,64 @@ use serde::Serialize;
 
 use super::config::AppearanceConfig;
 
-/// High-level lifecycle state of a running QuicMic Core instance.
+/// High-level lifecycle state of a running SlowMic Core instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoreLifecycle {
     Running,
     ShuttingDown,
     Stopped,
+}
+
+/// Edition compiled into the binary (`lite` for zero-DSP passthrough, `standard`
+/// for the future SLOW audio pipeline).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppEdition {
+    Lite,
+    Standard,
+}
+
+/// Compile-time capability flags exposed to the single shared desktop UI so
+/// Lite hides SLOW-only controls without duplicating frontend code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AppCapabilities {
+    pub slow_dsp: bool,
+}
+
+/// Build-time edition, display title, version, and capability metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BuildInfo {
+    pub edition: AppEdition,
+    pub display_name: &'static str,
+    pub version: &'static str,
+    pub capabilities: AppCapabilities,
+}
+
+impl BuildInfo {
+    /// Construct build metadata for the given `slow` feature state.
+    pub const fn for_slow_dsp(slow_dsp: bool) -> Self {
+        if slow_dsp {
+            Self {
+                edition: AppEdition::Standard,
+                display_name: "SlowMic",
+                version: env!("CARGO_PKG_VERSION"),
+                capabilities: AppCapabilities { slow_dsp: true },
+            }
+        } else {
+            Self {
+                edition: AppEdition::Lite,
+                display_name: "SlowMic Lite",
+                version: env!("CARGO_PKG_VERSION"),
+                capabilities: AppCapabilities { slow_dsp: false },
+            }
+        }
+    }
+
+    /// Return build metadata matching the active compile-time `slow` feature.
+    pub const fn current() -> Self {
+        Self::for_slow_dsp(cfg!(feature = "slow"))
+    }
 }
 
 /// Active transport protocol used by the connected client.
@@ -98,7 +149,7 @@ impl Default for AudioLevel {
     }
 }
 
-/// Information about a newer QuicMic release discovered by the update check.
+/// Information about a newer SlowMic release discovered by the update check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateInfo {
     pub latest_version: String,
@@ -219,5 +270,30 @@ pub fn noise_gate_linear_to_db(linear: f32) -> f32 {
         NOISE_GATE_DB_MIN
     } else {
         (20.0 * linear.log10()).clamp(NOISE_GATE_DB_MIN, NOISE_GATE_DB_MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppCapabilities, AppEdition, BuildInfo};
+
+    #[test]
+    fn build_info_maps_lite_and_standard_editions() {
+        let lite = BuildInfo::for_slow_dsp(false);
+        assert_eq!(lite.edition, AppEdition::Lite);
+        assert_eq!(lite.display_name, "SlowMic Lite");
+        assert_eq!(lite.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(lite.capabilities, AppCapabilities { slow_dsp: false });
+
+        let standard = BuildInfo::for_slow_dsp(true);
+        assert_eq!(standard.edition, AppEdition::Standard);
+        assert_eq!(standard.display_name, "SlowMic");
+        assert_eq!(standard.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(standard.capabilities, AppCapabilities { slow_dsp: true });
+
+        assert_eq!(
+            BuildInfo::current(),
+            BuildInfo::for_slow_dsp(cfg!(feature = "slow"))
+        );
     }
 }

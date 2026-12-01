@@ -14,6 +14,12 @@ const RESTART_FIELD_KEYS = {
 };
 
 const state = {
+  build: {
+    edition: 'lite',
+    display_name: 'SlowMic Lite',
+    version: '0.1.0',
+    capabilities: { slow_dsp: false },
+  },
   translations: {},
   language: 'en',
   availableLanguages: ['en', 'ko'],
@@ -217,9 +223,22 @@ function setActiveTab(tabName) {
   syncStatsTimer();
 }
 
+function applyBuildInfo(build) {
+  if (build) {
+    state.build = build;
+  }
+  const slowDsp = Boolean(state.build?.capabilities?.slow_dsp);
+  document.documentElement.classList.toggle('edition-lite', !slowDsp);
+  const title = state.build?.display_name || (slowDsp ? t('app.name', 'SlowMic') : t('app.name_lite', 'SlowMic Lite'));
+  document.title = title;
+  if (els.appTitle) {
+    els.appTitle.textContent = title;
+  }
+}
+
 function applyTranslations() {
   document.documentElement.lang = state.language;
-  els.appTitle.textContent = t('app.name', 'QuicMic');
+  applyBuildInfo(state.build);
   els.appTagline.textContent = t('app.tagline', 'Wireless LAN Microphone Server');
 
   els.btnLangEn.classList.toggle('active', state.language === 'en');
@@ -345,7 +364,7 @@ function renderRestartBanner() {
     .join(', ');
   els.restartBannerMsg.textContent = t(
     'settings.restart_notice',
-    'Some changes require restarting QuicMic to take effect.',
+    'Some changes require restarting SlowMic to take effect.',
   );
   els.restartBannerFields.textContent = t('settings.restart_fields', 'Affected: {fields}', {
     fields: translatedFields,
@@ -898,20 +917,21 @@ function handleCoreEvent(event) {
 async function registerEventListeners() {
   if (!listen) return;
   await Promise.all([
-    listen('quicmic://status-changed', ({ payload }) => {
+    listen('slowmic://status-changed', ({ payload }) => {
       if (!payload) return;
       const prevStatus = state.coreState.status;
       state.coreState = payload;
+      applyBuildInfo(payload.build);
       if (prevStatus === 'starting' && payload.status === 'running') {
         state.pendingRestartFields = [];
         renderRestartBanner();
       }
       renderCoreState();
     }),
-    listen('quicmic://core-event', ({ payload }) => {
+    listen('slowmic://core-event', ({ payload }) => {
       handleCoreEvent(payload);
     }),
-    listen('quicmic://resync', () => {
+    listen('slowmic://resync', () => {
       void refreshSnapshotOnly();
       void loadLogs();
     }),
@@ -1108,6 +1128,7 @@ async function init() {
     state.audioDevices = devices || [];
     state.coreState = snapshotState;
 
+    applyBuildInfo(snapshotState?.build);
     for (const entry of recentLogs || []) {
       appendLogEntry(entry);
     }

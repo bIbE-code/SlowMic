@@ -1,4 +1,4 @@
-//! Restartable Direction B lifecycle bridge between Tauri 2 and QuicMic Core.
+//! Restartable Direction B lifecycle bridge between Tauri 2 and SlowMic Core.
 //!
 //! `CoreController` decouples the desktop shell lifetime from `CoreRuntime`:
 //! - Core can be started, stopped, and restarted repeatedly inside one process.
@@ -13,7 +13,7 @@
 //!   WebTransport close, and audio supervisor join) before `app.exit(...)`.
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-compile_error!("QuicMic Desktop only supports Windows and macOS.");
+compile_error!("SlowMic Desktop only supports Windows and macOS.");
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -25,12 +25,13 @@ use std::time::Duration;
 use parking_lot::RwLock;
 use qrcode::render::svg;
 use qrcode::QrCode;
-use quicmic::core::{
-    check_for_update, list_output_devices, resolve_core_config, ConfigStore, ConfigUpdateResult,
-    CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer, CoreLogEntry, CoreRuntime,
-    CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch, UpdateCheckOutcome,
-};
 use serde::Serialize;
+use slowmic::core::{
+    check_for_update, list_output_devices, resolve_core_config, BuildInfo, ConfigStore,
+    ConfigUpdateResult, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
+    CoreLogEntry, CoreRuntime, CoreSnapshot, Localizer, PersistentConfig, PersistentConfigPatch,
+    UpdateCheckOutcome,
+};
 use tokio::sync::{broadcast, watch};
 #[cfg(test)]
 use tokio::task::JoinHandle;
@@ -72,6 +73,7 @@ pub(crate) enum DesktopCoreStatus {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DesktopSnapshotResponse {
     pub status: DesktopCoreStatus,
+    pub build: BuildInfo,
     pub snapshot: Option<CoreSnapshot>,
     pub error: Option<String>,
 }
@@ -387,10 +389,10 @@ impl CoreController {
                     info!(
                         generation = gen,
                         url = %handle.snapshot().url,
-                        "QuicMic Core started inside Tauri shell"
+                        "SlowMic Core started inside Tauri shell"
                     );
                 } else {
-                    info!(generation = gen, "QuicMic Core started inside Tauri shell");
+                    info!(generation = gen, "SlowMic Core started inside Tauri shell");
                 }
 
                 *self.handle.write() = maybe_handle;
@@ -410,7 +412,7 @@ impl CoreController {
                 self.emit_status_snapshot();
             }
             Err(msg) => {
-                error!("Failed to start QuicMic Core: {msg}");
+                error!("Failed to start SlowMic Core: {msg}");
                 *self.handle.write() = None;
                 *self.runtime_error.write() = Some(msg.clone());
                 *self.status.write() = DesktopCoreStatus::Failed;
@@ -524,6 +526,7 @@ impl CoreController {
             .or_else(|| self.config_error.read().clone());
         DesktopSnapshotResponse {
             status,
+            build: BuildInfo::current(),
             snapshot,
             error,
         }
@@ -625,6 +628,15 @@ impl CoreController {
         }
     }
 
+    /// Translate a tray/shell key with `{name}` placeholder substitutions.
+    pub(crate) fn translate_with(&self, key: &str, params: &[(&str, &str)]) -> String {
+        if let Some(handle) = self.handle.read().clone() {
+            handle.translate_with(key, params)
+        } else {
+            self.localizer.t_with(key, params)
+        }
+    }
+
     /// Track desktop window visibility and toggle 20 Hz VU meter emissions
     /// automatically so hidden windows consume zero VU CPU/IPC overhead.
     pub(crate) fn set_window_visible(&self, visible: bool) {
@@ -705,8 +717,8 @@ mod tests {
         ManagedCore, ShellEventSink,
     };
     use parking_lot::Mutex;
-    use quicmic::core::{
-        ConfigStore, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
+    use slowmic::core::{
+        BuildInfo, ConfigStore, CoreConfig, CoreEvent, CoreHandle, CoreLifecycle, CoreLogBuffer,
         PersistentConfig, PersistentConfigPatch, RestartRequiredField,
     };
     use std::collections::VecDeque;
@@ -854,7 +866,7 @@ mod tests {
         fn new(label: &str) -> Self {
             let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "quicmic-desktop-test-{label}-{}-{seq}",
+                "slowmic-desktop-test-{label}-{}-{seq}",
                 std::process::id()
             ));
             fs::create_dir_all(&dir).unwrap();
@@ -1188,5 +1200,17 @@ mod tests {
         let configs = factory.started_configs.lock();
         assert_eq!(configs.len(), 1);
         assert!(!configs[0].enable_update_check);
+    }
+
+    #[test]
+    fn snapshot_includes_current_build_edition_and_capabilities() {
+        let controller = CoreController::from_parts(
+            Arc::new(MockFactory::new(Vec::new())),
+            None,
+            PersistentConfig::default(),
+            None,
+            CoreLogBuffer::default(),
+        );
+        assert_eq!(controller.snapshot().build, BuildInfo::current());
     }
 }

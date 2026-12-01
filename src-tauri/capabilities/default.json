@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal desktop window capability for QuicMic",
+  "description": "Minimal desktop window capability for SlowMic",
   "windows": ["main"],
   "permissions": [
     "core:default",

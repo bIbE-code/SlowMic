@@ -3275,54 +3275,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quicmic"
-version = "0.2.5"
-dependencies = [
- "anyhow",
- "axum",
- "axum-server",
- "base64 0.22.1",
- "cpal",
- "http",
- "local-ip-address",
- "mime_guess",
- "parking_lot",
- "rand 0.10.4",
- "ring",
- "rust-embed",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tokio",
- "tokio-rustls",
- "tower",
- "tracing",
- "tracing-subscriber",
- "wtransport",
-]
-
-[[package]]
-name = "quicmic-desktop"
-version = "0.2.5"
-dependencies = [
- "parking_lot",
- "qrcode",
- "quicmic",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-nspanel",
- "tauri-plugin-positioner",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "window-vibrancy",
-]
-
-[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4138,6 +4090,54 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slowmic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "cpal",
+ "http",
+ "local-ip-address",
+ "mime_guess",
+ "parking_lot",
+ "rand 0.10.4",
+ "ring",
+ "rust-embed",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "wtransport",
+]
+
+[[package]]
+name = "slowmic-desktop"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "slowmic",
+ "tauri",
+ "tauri-build",
+ "tauri-nspanel",
+ "tauri-plugin-positioner",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "window-vibrancy",
+]
 
 [[package]]
 name = "smallvec"

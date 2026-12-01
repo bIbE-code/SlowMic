@@ -1,4 +1,4 @@
-//! Single-process Tauri 2 desktop entry point for QuicMic (Direction B + Phase 3 UX).
+//! Single-process Tauri 2 desktop entry point for SlowMic (Direction B + Phase 3 UX).
 //!
 //! Runs Core on Tauri's Tokio-compatible async runtime inside the same process,
 //! presents a translucent glassmorphic popover (macOS menu bar accessory `NSPanel`)
@@ -15,7 +15,7 @@ mod tray;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Weak};
 
-use quicmic::core::{CoreEvent, CoreLifecycle, CoreLogBuffer};
+use slowmic::core::{CoreEvent, CoreLifecycle, CoreLogBuffer};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tracing::warn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -27,9 +27,9 @@ use core_bridge::{
 };
 use tray::TrayController;
 
-const EVENT_CORE: &str = "quicmic://core-event";
-const EVENT_STATUS_CHANGED: &str = "quicmic://status-changed";
-const EVENT_RESYNC: &str = "quicmic://resync";
+const EVENT_CORE: &str = "slowmic://core-event";
+const EVENT_STATUS_CHANGED: &str = "slowmic://status-changed";
+const EVENT_RESYNC: &str = "slowmic://resync";
 
 struct TauriShellSink {
     app: AppHandle,
@@ -188,7 +188,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("Failed to build QuicMic desktop shell");
+        .expect("Failed to build SlowMic desktop shell");
 
     app.run(move |app_handle, event| {
         if let RunEvent::ExitRequested { code, api, .. } = event {

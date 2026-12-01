@@ -197,7 +197,7 @@ mod macos_panel {
     };
 
     tauri_panel! {
-        panel!(QuicMicPanel {
+        panel!(SlowMicPanel {
             config: {
                 can_become_key_window: true,
                 can_become_main_window: false,
@@ -207,7 +207,7 @@ mod macos_panel {
             }
         })
 
-        panel_event!(QuicMicPanelDelegate {
+        panel_event!(SlowMicPanelDelegate {
             window_did_resign_key(notification: &NSNotification) -> (),
             window_should_close(sender: &NSWindow) -> Bool
         })
@@ -221,7 +221,7 @@ mod macos_panel {
         controller: &Arc<CoreController>,
         last_resign_ms: Arc<AtomicU64>,
     ) {
-        let panel = match window.to_panel::<QuicMicPanel>() {
+        let panel = match window.to_panel::<SlowMicPanel>() {
             Ok(panel) => panel,
             Err(err) => {
                 warn!("Failed to convert main window to NSPanel: {err}");
@@ -249,7 +249,7 @@ mod macos_panel {
                 .value(),
         );
 
-        let delegate = QuicMicPanelDelegate::new();
+        let delegate = SlowMicPanelDelegate::new();
 
         let resign_app = app.clone();
         let resign_ctrl = Arc::clone(controller);
@@ -340,7 +340,7 @@ mod macos_panel {
 
         // Before the first tray click/hover, try reading the icon rect directly
         // from Tauri's tray handle and fall back to TopRight if unavailable.
-        if let Some(tray) = app.tray_by_id("quicmic-tray") {
+        if let Some(tray) = app.tray_by_id("slowmic-tray") {
             if let Ok(Some(rect)) = tray.rect() {
                 if let (Ok(win_size), Ok(Some(monitor))) =
                     (window.outer_size(), window.current_monitor())

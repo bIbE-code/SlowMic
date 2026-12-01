@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "QuicMic",
-  "version": "0.2.5",
-  "identifier": "com.quicmic.desktop",
+  "productName": "SlowMic Lite",
+  "version": "0.1.0",
+  "identifier": "com.slowmic.lite",
   "build": {
     "frontendDist": "../desktop-ui"
   },
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "QuicMic",
+        "title": "SlowMic Lite",
         "width": 420,
         "height": 540,
         "resizable": false,

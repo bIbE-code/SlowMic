@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an idea or improvement for QuicMic
+description: Suggest an idea or improvement for SlowMic
 labels: ["enhancement"]
 body:
   - type: textarea

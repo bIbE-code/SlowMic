@@ -7,7 +7,7 @@
   "appearance.glass_transparency_hint": "0%는 완전 불투명, 100%는 완전 투명입니다.",
   "appearance.language": "언어",
   "saved": "설정이 저장되었습니다.",
-  "restart_notice": "일부 변경사항은 QuicMic을 재시작해야 적용됩니다.",
+  "restart_notice": "일부 변경사항은 SlowMic을 재시작해야 적용됩니다.",
   "restart_now": "서버 재시작",
   "restart_fields": "대상 항목: {fields}",
   "field.audio_device": "출력 장치",
