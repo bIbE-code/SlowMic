@@ -39,10 +39,17 @@ jobs:
       - name: Verify Ring-Only Desktop Dependencies
         shell: bash
         run: |
-          if cargo tree -p slowmic-desktop --edges normal | grep -E "aws-lc|alsa|clap|qr2term"; then
-            echo "Forbidden dependency detected in slowmic-desktop dependency tree" >&2
-            exit 1
-          fi
+          for target in \
+            x86_64-pc-windows-msvc \
+            aarch64-pc-windows-msvc \
+            x86_64-apple-darwin \
+            aarch64-apple-darwin; do
+            echo "Checking slowmic-desktop dependency tree for $target..."
+            if cargo tree -p slowmic-desktop --edges normal --target "$target" | grep -E "aws-lc|alsa|clap|qr2term"; then
+              echo "Forbidden dependency detected in slowmic-desktop dependency tree ($target)" >&2
+              exit 1
+            fi
+          done
 
       - name: Install cargo-about
         uses: taiki-e/install-action@v2
