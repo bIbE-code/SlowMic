@@ -357,9 +357,7 @@ impl CoreController {
         self.emit_status_snapshot();
 
         let persisted = self.persisted_config.read().clone();
-        // Desktop checks for updates manually from Settings; never auto-check on startup
-        // even if a legacy config.yaml still carries `enable_update_check: true`.
-        let mut core_config = match resolve_core_config(&persisted, Some(self.log_buffer.clone())) {
+        let core_config = match resolve_core_config(&persisted, Some(self.log_buffer.clone())) {
             Ok(cfg) => cfg,
             Err(err) => {
                 let msg = format!("{err:#}");
@@ -371,7 +369,6 @@ impl CoreController {
                 return self.snapshot();
             }
         };
-        core_config.enable_update_check = false;
 
         match self.factory.start(core_config).await {
             Ok(core) => {
@@ -675,8 +672,8 @@ pub(crate) fn render_qr_svg(payload: &str) -> Result<String, String> {
     let image = code
         .render::<svg::Color>()
         .min_dimensions(200, 200)
-        .dark_color(svg::Color("#111827"))
-        .light_color(svg::Color("#ffffff"))
+        .dark_color(svg::Color("#ffffff"))
+        .light_color(svg::Color("#000000"))
         .build();
     // Strip the optional XML declaration so the SVG can be safely inserted inline.
     if let Some(idx) = image.find("<svg") {
@@ -1106,6 +1103,8 @@ mod tests {
         let svg = render_qr_svg("https://192.168.1.42:8443#123456").unwrap();
         assert!(svg.starts_with("<svg"));
         assert!(svg.contains("</svg>"));
+        assert!(svg.contains("#ffffff"));
+        assert!(svg.contains("#000000"));
     }
 
     #[test]
@@ -1184,28 +1183,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_core_disables_automatic_startup_update_check_even_if_configured() {
-        let (tx, _) = broadcast::channel(8);
-        let factory = Arc::new(MockFactory::new(vec![MockStep::Succeed {
-            event_tx: tx,
-            shutdown_gate: None,
-        }]));
+    async fn start_core_respects_persisted_update_check_setting() {
+        let (tx1, _) = broadcast::channel(8);
+        let (tx2, _) = broadcast::channel(8);
+        let factory = Arc::new(MockFactory::new(vec![
+            MockStep::Succeed {
+                event_tx: tx1,
+                shutdown_gate: None,
+            },
+            MockStep::Succeed {
+                event_tx: tx2,
+                shutdown_gate: None,
+            },
+        ]));
+
+        let controller_default = CoreController::from_parts(
+            factory.clone(),
+            None,
+            PersistentConfig::default(),
+            None,
+            CoreLogBuffer::default(),
+        );
+        let snap1 = controller_default.start_core().await;
+        assert_eq!(snap1.status, DesktopCoreStatus::Running);
+
         let mut persisted = PersistentConfig::default();
         persisted.network.enable_update_check = true;
-
-        let controller = CoreController::from_parts(
+        let controller_enabled = CoreController::from_parts(
             factory.clone(),
             None,
             persisted,
             None,
             CoreLogBuffer::default(),
         );
+        let snap2 = controller_enabled.start_core().await;
+        assert_eq!(snap2.status, DesktopCoreStatus::Running);
 
-        let snap = controller.start_core().await;
-        assert_eq!(snap.status, DesktopCoreStatus::Running);
         let configs = factory.started_configs.lock();
-        assert_eq!(configs.len(), 1);
+        assert_eq!(configs.len(), 2);
         assert!(!configs[0].enable_update_check);
+        assert!(configs[1].enable_update_check);
     }
 
     #[test]

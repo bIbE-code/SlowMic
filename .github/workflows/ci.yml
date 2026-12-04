@@ -2,13 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [ main, quicmic-custom ]
+    branches: [ main ]
     # Skip CI when ONLY non-build files change (docs, images, issue templates,
     # gitignore). A mixed commit that also touches code still runs. `web/` is NOT
     # ignored — it's embedded into the binary, so it stays covered.
     paths-ignore:
       - '**.md'
       - 'assets/**'
+      - 'custom_web/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
       - '.gitignore'
@@ -17,6 +18,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'assets/**'
+      - 'custom_web/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
       - '.gitignore'
@@ -96,7 +98,7 @@ jobs:
       - name: Verify Ring-Only Desktop Dependencies
         shell: bash
         run: |
-          if cargo tree -p slowmic-desktop --edges normal | grep -E "aws-lc|alsa"; then
+          if cargo tree -p slowmic-desktop --edges normal | grep -E "aws-lc|alsa|clap|qr2term"; then
             echo "Forbidden dependency detected in slowmic-desktop dependency tree" >&2
             exit 1
           fi

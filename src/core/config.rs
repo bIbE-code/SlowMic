@@ -180,6 +180,7 @@ pub struct PersistentConfigPatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestartRequiredField {
+    /// Retained for schema/API compatibility; `audio.device` switches live without restart.
     AudioDevice,
     NetworkPort,
     NetworkBindIp,
@@ -432,9 +433,6 @@ impl PersistentConfig {
         next.validate()?;
 
         let mut restart_fields = Vec::new();
-        if next.audio.device != self.audio.device {
-            restart_fields.push(RestartRequiredField::AudioDevice);
-        }
         if next.network.port != self.network.port {
             restart_fields.push(RestartRequiredField::NetworkPort);
         }
@@ -677,6 +675,9 @@ impl ConfigStore {
                     gain: patch.gain,
                     latency_threshold_ms: patch.latency_threshold_ms,
                 });
+            }
+            if patch.device.is_some() && result.config.audio.device != current.audio.device {
+                handle.set_output_device(result.config.audio.device.clone());
             }
         }
 
@@ -1246,11 +1247,12 @@ network:
     fn patch_classifies_runtime_vs_restart_required_fields() {
         let base = PersistentConfig::default();
 
-        // Runtime-mutable only -> restart_required = false.
+        // Runtime-mutable only (including audio output device hot-swap) -> restart_required = false.
         let runtime_only = base
             .apply_patch(&PersistentConfigPatch {
                 glass_transparency: Some(80),
                 language: Some("ko-KR".to_string()),
+                device: Some(Some("BlackHole".to_string())),
                 noise_gate_db: Some(-40.0),
                 gain: Some(2.0),
                 latency_threshold_ms: Some(120),
@@ -1260,11 +1262,14 @@ network:
         assert!(!runtime_only.restart_required);
         assert!(runtime_only.restart_fields.is_empty());
         assert_eq!(runtime_only.config.appearance.language, "ko");
+        assert_eq!(
+            runtime_only.config.audio.device.as_deref(),
+            Some("BlackHole")
+        );
 
-        // Changing port/device/bind_ip/update_check requires restart.
+        // Changing port/bind_ip/update_check requires restart.
         let needs_restart = base
             .apply_patch(&PersistentConfigPatch {
-                device: Some(Some("BlackHole".to_string())),
                 port: Some(9001),
                 bind_ip: Some(Some("127.0.0.1".to_string())),
                 enable_update_check: Some(true),
@@ -1275,7 +1280,6 @@ network:
         assert_eq!(
             needs_restart.restart_fields,
             vec![
-                RestartRequiredField::AudioDevice,
                 RestartRequiredField::NetworkPort,
                 RestartRequiredField::NetworkBindIp,
                 RestartRequiredField::UpdateCheck,
@@ -1317,10 +1321,7 @@ network:
         assert_eq!(reset.config.network.bind_ip, None);
         assert_eq!(
             reset.restart_fields,
-            vec![
-                RestartRequiredField::AudioDevice,
-                RestartRequiredField::NetworkBindIp,
-            ]
+            vec![RestartRequiredField::NetworkBindIp]
         );
     }
 

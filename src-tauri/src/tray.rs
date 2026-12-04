@@ -21,11 +21,162 @@ use crate::appearance;
 use crate::core_bridge::{CoreController, DesktopCoreStatus};
 use crate::trigger_safe_app_exit;
 
+const TRAY_ICON_ID: &str = "slowmic-tray";
 const MENU_SHOW_WINDOW: &str = "tray_show_window";
 const MENU_HIDE_WINDOW: &str = "tray_hide_window";
 const MENU_TOGGLE_SERVER: &str = "tray_toggle_server";
 const MENU_RESTART_SERVER: &str = "tray_restart_server";
 const MENU_EXIT_APP: &str = "tray_exit_app";
+
+#[cfg(target_os = "macos")]
+const TRAY_ICON_MACOS_BYTES: &[u8] = include_bytes!("../icons/tray-macos.png");
+#[cfg(target_os = "windows")]
+const TRAY_ICON_DARK_BYTES: &[u8] = include_bytes!("../icons/tray-dark.png");
+#[cfg(target_os = "windows")]
+const TRAY_ICON_LIGHT_BYTES: &[u8] = include_bytes!("../icons/tray-light.png");
+
+#[cfg(target_os = "windows")]
+fn windows_taskbar_uses_light_theme() -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: *mut c_void,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001usize as *mut c_void;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const SUB_KEY: &[u16] = &[
+        b'S' as u16,
+        b'o' as u16,
+        b'f' as u16,
+        b't' as u16,
+        b'w' as u16,
+        b'a' as u16,
+        b'r' as u16,
+        b'e' as u16,
+        b'\\' as u16,
+        b'M' as u16,
+        b'i' as u16,
+        b'c' as u16,
+        b'r' as u16,
+        b'o' as u16,
+        b's' as u16,
+        b'o' as u16,
+        b'f' as u16,
+        b't' as u16,
+        b'\\' as u16,
+        b'W' as u16,
+        b'i' as u16,
+        b'n' as u16,
+        b'd' as u16,
+        b'o' as u16,
+        b'w' as u16,
+        b's' as u16,
+        b'\\' as u16,
+        b'C' as u16,
+        b'u' as u16,
+        b'r' as u16,
+        b'r' as u16,
+        b'e' as u16,
+        b'n' as u16,
+        b't' as u16,
+        b'V' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b's' as u16,
+        b'i' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'\\' as u16,
+        b'T' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'm' as u16,
+        b'e' as u16,
+        b's' as u16,
+        b'\\' as u16,
+        b'P' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b's' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'a' as u16,
+        b'l' as u16,
+        b'i' as u16,
+        b'z' as u16,
+        b'e' as u16,
+        0,
+    ];
+    const VALUE_NAME: &[u16] = &[
+        b'S' as u16,
+        b'y' as u16,
+        b's' as u16,
+        b't' as u16,
+        b'e' as u16,
+        b'm' as u16,
+        b'U' as u16,
+        b's' as u16,
+        b'e' as u16,
+        b's' as u16,
+        b'L' as u16,
+        b'i' as u16,
+        b'g' as u16,
+        b'h' as u16,
+        b't' as u16,
+        b'T' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'm' as u16,
+        b'e' as u16,
+        0,
+    ];
+
+    let mut value: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `SUB_KEY` and `VALUE_NAME` are static null-terminated UTF-16 strings, and
+    // `value` is a stack `u32` whose byte size matches `size`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SUB_KEY.as_ptr(),
+            VALUE_NAME.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == 0 && value != 0
+}
+
+fn load_tray_icon(app: &AppHandle) -> Option<tauri::image::Image<'_>> {
+    #[cfg(target_os = "windows")]
+    let bytes = if windows_taskbar_uses_light_theme() {
+        TRAY_ICON_LIGHT_BYTES
+    } else {
+        TRAY_ICON_DARK_BYTES
+    };
+    #[cfg(target_os = "macos")]
+    let bytes = TRAY_ICON_MACOS_BYTES;
+
+    match tauri::image::Image::from_bytes(bytes) {
+        Ok(icon) => Some(icon),
+        Err(err) => {
+            warn!("Failed to decode embedded tray icon: {err}");
+            app.default_window_icon().cloned()
+        }
+    }
+}
 
 /// Holds live `MenuItem` handles so tray text and enabled states can update
 /// dynamically at runtime without recreating the tray icon.
@@ -89,6 +240,21 @@ impl TrayController {
         let _ = self
             .toggle_server_item
             .set_text(controller.translate(toggle_key));
+    }
+
+    /// Update the Windows tray icon when the OS taskbar theme changes.
+    /// On macOS the template icon adapts automatically to light/dark menu bars.
+    pub(crate) fn sync_theme(&self, app: &AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(tray) = app.tray_by_id(TRAY_ICON_ID) {
+                let _ = tray.set_icon(load_tray_icon(app));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
+        }
     }
 }
 
@@ -159,18 +325,18 @@ pub(crate) fn setup_tray(
         server_is_running: AtomicBool::new(false),
     });
 
-    let mut builder = TrayIconBuilder::with_id("slowmic-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
         .menu(&menu)
         .tooltip(app_name)
         .show_menu_on_left_click(false);
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Some(icon) = load_tray_icon(app) {
         builder = builder.icon(icon);
     }
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.icon_as_template(false);
+        builder = builder.icon_as_template(true);
     }
 
     let menu_core = Arc::clone(controller);

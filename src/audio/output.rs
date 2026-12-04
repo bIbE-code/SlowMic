@@ -47,7 +47,8 @@ const SKIP_COOLDOWN: Duration = Duration::from_secs(3);
 
 /// Messages handled by the audio-output supervisor thread.
 enum SupervisorCommand {
-    DeviceError,
+    DeviceError(u64),
+    SwitchDevice(Option<String>),
     Shutdown,
 }
 
@@ -86,7 +87,7 @@ impl Drop for DeviceStatusGuard {
 /// is not `Send` on all supported platforms. Dropping this handle also requests
 /// shutdown, so early returns during application startup cannot orphan the thread.
 pub struct OutputSupervisorHandle {
-    command_tx: Option<mpsc::Sender<SupervisorCommand>>,
+    command_tx: Arc<parking_lot::Mutex<Option<mpsc::Sender<SupervisorCommand>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -97,8 +98,26 @@ impl OutputSupervisorHandle {
         self.join()
     }
 
+    /// Switch the active audio output device without restarting Core or interrupting clients.
+    #[cfg(test)]
+    pub fn switch_device(&self, device: Option<String>) {
+        if let Some(tx) = self.command_tx.lock().as_ref() {
+            let _ = tx.send(SupervisorCommand::SwitchDevice(device));
+        }
+    }
+
+    /// Return a thread-safe callback that triggers live output-device switching.
+    pub fn device_switcher(&self) -> Arc<dyn Fn(Option<String>) + Send + Sync> {
+        let tx_slot = Arc::clone(&self.command_tx);
+        Arc::new(move |device| {
+            if let Some(tx) = tx_slot.lock().as_ref() {
+                let _ = tx.send(SupervisorCommand::SwitchDevice(device));
+            }
+        })
+    }
+
     fn request_shutdown(&mut self) {
-        if let Some(tx) = self.command_tx.take() {
+        if let Some(tx) = self.command_tx.lock().take() {
             let _ = tx.send(SupervisorCommand::Shutdown);
         }
     }
@@ -341,6 +360,7 @@ fn open_output_stream(
     source_sample_rate: &Arc<AtomicU32>,
     latency_threshold: &Arc<AtomicU32>,
     command_tx: mpsc::Sender<SupervisorCommand>,
+    stream_gen: u64,
 ) -> anyhow::Result<Stream> {
     let device = find_device(device_name)?;
     let default_config = device.default_output_config()?;
@@ -428,7 +448,7 @@ fn open_output_stream(
                 move |err| {
                     error!("Audio output stream error: {}", err);
                     // Signal the supervisor to rebuild; ignore if it has gone away.
-                    let _ = command_tx.send(SupervisorCommand::DeviceError);
+                    let _ = command_tx.send(SupervisorCommand::DeviceError(stream_gen));
                 },
                 None,
             )?
@@ -455,9 +475,10 @@ fn open_output_stream(
 ///
 /// It owns the cpal stream — which is `!Send`, so it must live on a single thread
 /// — and rebuilds it whenever the device fails, retrying until the device is back.
-/// A virtual device that is disabled or removed mid-session, then restored, thus
-/// recovers automatically with no restart. Blocks until the initial stream is
-/// built (or fails), so a bad `--device` name remains a fatal startup error.
+/// If no matching output device is available at startup, it begins in standby
+/// (`device_ok = false`) and polls once per second so the server can still start
+/// and the user can install the virtual device or select another output device in
+/// Settings. Blocks only until initial probing finishes (or thread spawn fails).
 ///
 /// The returned handle is the sole lifecycle owner: call `shutdown()` during a
 /// normal Core shutdown, or let it drop on an early-return path.
@@ -481,83 +502,147 @@ pub fn spawn_output_supervisor(
                 device_ok: device_ok.clone(),
                 on_status_change: on_status_change.clone(),
             };
-            // Initial build: report success/failure so a bad device name stays a
-            // fatal startup error (as before).
-            let mut stream = match open_output_stream(
-                device_name.as_deref(),
+            let mut current_device = device_name;
+            let mut stream_gen: u64 = 1;
+
+            let probe_device = |target: Option<&str>, gen: u64| {
+                open_output_stream(
+                    target,
+                    &ring,
+                    &source_sample_rate,
+                    &latency_threshold,
+                    supervisor_command_tx.clone(),
+                    gen,
+                )
+            };
+
+            // Probe initial device; continue in standby if missing so the server stays reachable.
+            let mut stream: Option<Stream> = match open_output_stream(
+                current_device.as_deref(),
                 &ring,
                 &source_sample_rate,
                 &latency_threshold,
                 initial_stream_command_tx,
+                stream_gen,
             ) {
                 Ok(stream) => {
                     set_device_status(&device_ok, &on_status_change, true);
-                    let _ = init_tx.send(Ok(()));
-                    stream
+                    Some(stream)
                 }
                 Err(e) => {
                     set_device_status(&device_ok, &on_status_change, false);
-                    let _ = init_tx.send(Err(e));
-                    return;
+                    warn!(
+                        "Initial audio output device unavailable ({e}); continuing in standby until the device appears or another output device is selected in Settings"
+                    );
+                    None
+                }
+            };
+            let _ = init_tx.send(Ok(()));
+
+            let apply_switch = |next_device: Option<String>,
+                                current: &mut Option<String>,
+                                gen: &mut u64|
+             -> Option<Stream> {
+                *current = next_device;
+                *gen = gen.wrapping_add(1);
+                match probe_device(current.as_deref(), *gen) {
+                    Ok(s) => {
+                        set_device_status(&device_ok, &on_status_change, true);
+                        info!(
+                            device = current.as_deref().unwrap_or(DEFAULT_DEVICE),
+                            "Switched audio output device"
+                        );
+                        Some(s)
+                    }
+                    Err(e) => {
+                        set_device_status(&device_ok, &on_status_change, false);
+                        warn!(
+                            "Requested audio output device unavailable ({e}); continuing in standby until it becomes available or another device is selected in Settings"
+                        );
+                        None
+                    }
                 }
             };
 
-            // Supervise: rebuild on device failure, but remain interruptible while
-            // waiting and retrying so Core shutdown never waits for an outage loop.
-            while let Ok(SupervisorCommand::DeviceError) = command_rx.recv() {
-                set_device_status(&device_ok, &on_status_change, false);
-                warn!("Audio output device lost; rebuilding the output stream...");
-                drop(stream);
-
-                // Coalesce stale errors from the stream that just failed. Preserve
-                // an explicit shutdown request if one was already queued.
-                loop {
-                    match command_rx.try_recv() {
-                        Ok(SupervisorCommand::DeviceError) => {}
-                        Ok(SupervisorCommand::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => {
+            // Supervise: wait for stream errors / live device switches when active,
+            // or poll once per second when in standby, staying interruptible on Shutdown.
+            loop {
+                if stream.is_some() {
+                    match command_rx.recv() {
+                        Ok(SupervisorCommand::DeviceError(gen)) => {
+                            if gen != stream_gen {
+                                continue;
+                            }
                             set_device_status(&device_ok, &on_status_change, false);
-                            return;
-                        }
-                        Err(mpsc::TryRecvError::Empty) => break,
-                    }
-                }
+                            warn!("Audio output device lost; rebuilding the output stream...");
+                            stream = None;
 
-                let mut attempts: u32 = 0;
-                stream = loop {
-                    match command_rx.recv_timeout(Duration::from_secs(1)) {
-                        Ok(SupervisorCommand::Shutdown)
-                        | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            set_device_status(&device_ok, &on_status_change, false);
-                            return;
-                        }
-                        Ok(SupervisorCommand::DeviceError)
-                        | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-
-                    attempts += 1;
-                    match open_output_stream(
-                        device_name.as_deref(),
-                        &ring,
-                        &source_sample_rate,
-                        &latency_threshold,
-                        supervisor_command_tx.clone(),
-                    ) {
-                        Ok(stream) => break stream,
-                        // Don't log every second. The loss was already warned once
-                        // above; emit only a sparse heartbeat (~every 30s) so a long
-                        // outage still shows it is being retried, without spamming.
-                        Err(_) => {
-                            if attempts.is_multiple_of(30) {
-                                warn!(attempts, "Audio device still unavailable; retrying");
+                            // Coalesce stale errors from the stream that just failed. Preserve
+                            // the latest SwitchDevice or an explicit Shutdown if already queued.
+                            let mut pending_switch = None;
+                            loop {
+                                match command_rx.try_recv() {
+                                    Ok(SupervisorCommand::DeviceError(_)) => {}
+                                    Ok(SupervisorCommand::SwitchDevice(next)) => {
+                                        pending_switch = Some(next);
+                                    }
+                                    Ok(SupervisorCommand::Shutdown)
+                                    | Err(mpsc::TryRecvError::Disconnected) => {
+                                        set_device_status(&device_ok, &on_status_change, false);
+                                        return;
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                }
+                            }
+                            if let Some(next) = pending_switch {
+                                stream = apply_switch(next, &mut current_device, &mut stream_gen);
                             }
                         }
+                        Ok(SupervisorCommand::SwitchDevice(next)) => {
+                            // Drop the existing stream before opening the replacement.
+                            drop(stream.take());
+                            stream = apply_switch(next, &mut current_device, &mut stream_gen);
+                        }
+                        Ok(SupervisorCommand::Shutdown) | Err(_) => break,
                     }
-                };
+                } else {
+                    let mut attempts: u32 = 0;
+                    stream = loop {
+                        match command_rx.recv_timeout(Duration::from_secs(1)) {
+                            Ok(SupervisorCommand::Shutdown)
+                            | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                set_device_status(&device_ok, &on_status_change, false);
+                                return;
+                            }
+                            Ok(SupervisorCommand::DeviceError(_)) => continue,
+                            Ok(SupervisorCommand::SwitchDevice(next)) => {
+                                attempts = 0;
+                                if let Some(s) =
+                                    apply_switch(next, &mut current_device, &mut stream_gen)
+                                {
+                                    break Some(s);
+                                }
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
 
-                // A device error may have arrived during stream construction. Leave
-                // it queued so the next supervisor iteration can rebuild again.
-                set_device_status(&device_ok, &on_status_change, true);
-                info!(attempts, "Audio output stream rebuilt; playback resumed");
+                        attempts += 1;
+                        stream_gen = stream_gen.wrapping_add(1);
+                        match probe_device(current_device.as_deref(), stream_gen) {
+                            Ok(s) => {
+                                set_device_status(&device_ok, &on_status_change, true);
+                                info!(attempts, "Audio output stream ready; playback active");
+                                break Some(s);
+                            }
+                            Err(_) => {
+                                if attempts.is_multiple_of(30) {
+                                    warn!(attempts, "Audio device still unavailable; retrying");
+                                }
+                            }
+                        }
+                    };
+                }
             }
 
             set_device_status(&device_ok, &on_status_change, false);
@@ -565,10 +650,10 @@ pub fn spawn_output_supervisor(
             info!("Audio output supervisor stopped");
         })?;
 
-    // Wait for the initial build so a startup failure is fatal, as before.
+    // Wait for initial device probe before returning handle.
     match init_rx.recv() {
         Ok(Ok(())) => Ok(OutputSupervisorHandle {
-            command_tx: Some(command_tx),
+            command_tx: Arc::new(parking_lot::Mutex::new(Some(command_tx))),
             thread: Some(thread),
         }),
         Ok(Err(e)) => {
@@ -738,5 +823,78 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         assert_eq!(super::DEFAULT_DEVICE, "BlackHole");
+    }
+
+    #[test]
+    fn supervisor_starts_in_standby_when_device_missing_and_shuts_down_promptly() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let ring = Arc::new(RingBuffer::new(RING_CAPACITY_SAMPLES));
+        let source_rate = Arc::new(AtomicU32::new(48_000));
+        let threshold = Arc::new(AtomicU32::new(150));
+        let device_ok = Arc::new(AtomicBool::new(true));
+
+        let handle = super::spawn_output_supervisor(
+            Some("__slowmic_nonexistent_test_device__".to_string()),
+            ring,
+            source_rate,
+            threshold,
+            Arc::clone(&device_ok),
+            None,
+        )
+        .expect("missing device should enter standby instead of failing startup");
+
+        assert!(!device_ok.load(Ordering::SeqCst));
+
+        let start = Instant::now();
+        handle
+            .shutdown()
+            .expect("standby audio supervisor shutdown should succeed cleanly");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "shutdown took too long: {:?}",
+            start.elapsed()
+        );
+        assert!(!device_ok.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn supervisor_handles_live_device_switch_in_standby_and_shuts_down_promptly() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let ring = Arc::new(RingBuffer::new(RING_CAPACITY_SAMPLES));
+        let source_rate = Arc::new(AtomicU32::new(48_000));
+        let threshold = Arc::new(AtomicU32::new(150));
+        let device_ok = Arc::new(AtomicBool::new(false));
+
+        let handle = super::spawn_output_supervisor(
+            Some("__slowmic_nonexistent_device_a__".to_string()),
+            ring,
+            source_rate,
+            threshold,
+            Arc::clone(&device_ok),
+            None,
+        )
+        .expect("standby supervisor should start");
+
+        let switcher = handle.device_switcher();
+        handle.switch_device(Some("__slowmic_nonexistent_device_b__".to_string()));
+        switcher(Some("__slowmic_nonexistent_device_c__".to_string()));
+
+        assert!(!device_ok.load(Ordering::SeqCst));
+
+        let start = Instant::now();
+        handle
+            .shutdown()
+            .expect("supervisor shutdown after live device switch should succeed cleanly");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "shutdown took too long: {:?}",
+            start.elapsed()
+        );
     }
 }

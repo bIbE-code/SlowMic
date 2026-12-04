@@ -89,10 +89,15 @@ impl Default for CoreConfig {
 /// Internal abstraction over the audio output supervisor so unit tests can
 /// verify the complete Core lifecycle without requiring a virtual audio device.
 trait AudioController: Send {
+    fn device_switcher(&self) -> Arc<dyn Fn(Option<String>) + Send + Sync>;
     fn shutdown(self: Box<Self>) -> anyhow::Result<()>;
 }
 
 impl AudioController for audio::OutputSupervisorHandle {
+    fn device_switcher(&self) -> Arc<dyn Fn(Option<String>) + Send + Sync> {
+        audio::OutputSupervisorHandle::device_switcher(self)
+    }
+
     fn shutdown(self: Box<Self>) -> anyhow::Result<()> {
         (*self).shutdown()
     }
@@ -129,6 +134,7 @@ struct CoreShared {
     last_vu_rms: AtomicU32,
     glass_transparency: AtomicU8,
     localizer: Localizer,
+    switch_output_device: Arc<dyn Fn(Option<String>) + Send + Sync>,
 }
 
 /// Thread-safe, clonable control handle for interacting with a running Core.
@@ -357,6 +363,11 @@ impl CoreHandle {
         let _ = self.shared.shutdown_cmd_tx.send(true);
     }
 
+    /// Switch the active audio output device without restarting Core or dropping clients.
+    pub fn set_output_device(&self, device: Option<String>) {
+        (self.shared.switch_output_device)(device);
+    }
+
     /// Record a manually discovered newer release and notify subscribed UIs.
     pub fn set_update_available(&self, latest_version: String) {
         *self.shared.update_status.lock() = Some(latest_version.clone());
@@ -495,6 +506,8 @@ impl CoreRuntime {
                 return Err(err);
             }
         };
+
+        let switch_output_device = audio_supervisor.device_switcher();
 
         // Generate in-memory ECDSA P-256 TLS identity.
         let (wt_identity, identity) = match tls::generate_identity(lan_ip) {
@@ -672,6 +685,7 @@ impl CoreRuntime {
             last_vu_rms: AtomicU32::new(0.0f32.to_bits()),
             glass_transparency: AtomicU8::new(config.glass_transparency),
             localizer,
+            switch_output_device,
         });
 
         let handle = CoreHandle {
@@ -970,9 +984,17 @@ mod tests {
         shutdown_called: Arc<AtomicBool>,
         device_ok: Arc<AtomicBool>,
         on_status: Arc<dyn Fn(bool) + Send + Sync>,
+        switched_devices: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
     }
 
     impl AudioController for MockAudio {
+        fn device_switcher(&self) -> Arc<dyn Fn(Option<String>) + Send + Sync> {
+            let switched = Arc::clone(&self.switched_devices);
+            Arc::new(move |device| {
+                switched.lock().push(device);
+            })
+        }
+
         fn shutdown(self: Box<Self>) -> anyhow::Result<()> {
             self.shutdown_called.store(true, Ordering::SeqCst);
             self.device_ok.store(false, Ordering::SeqCst);
@@ -981,10 +1003,11 @@ mod tests {
         }
     }
 
-    fn mock_audio_starter(
+    fn mock_audio_starter_with_switches(
         init_count: Arc<AtomicUsize>,
         shutdown_called: Arc<AtomicBool>,
         fail_init: bool,
+        switched_devices: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
     ) -> AudioStarter {
         Box::new(
             move |_device,
@@ -1004,8 +1027,22 @@ mod tests {
                     shutdown_called,
                     device_ok,
                     on_status,
+                    switched_devices,
                 }))
             },
+        )
+    }
+
+    fn mock_audio_starter(
+        init_count: Arc<AtomicUsize>,
+        shutdown_called: Arc<AtomicBool>,
+        fail_init: bool,
+    ) -> AudioStarter {
+        mock_audio_starter_with_switches(
+            init_count,
+            shutdown_called,
+            fail_init,
+            Arc::new(parking_lot::Mutex::new(Vec::new())),
         )
     }
 
@@ -1614,6 +1651,79 @@ mod tests {
         assert_eq!(rt2.handle().translate("settings.title"), "설정");
         rt2.shutdown().await.unwrap();
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_store_update_and_save_switches_output_device_live() {
+        use crate::core::config::{resolve_core_config, ConfigStore, PersistentConfigPatch};
+        use std::sync::atomic::AtomicU64;
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "slowmic-rt-device-switch-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.yaml");
+        let store = ConfigStore::new(path);
+        let initial = store.load_or_default().unwrap().config;
+
+        let mut cfg = resolve_core_config(&initial, None).unwrap();
+        cfg.port = 0;
+        cfg.ip = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cfg.pin = Some("123456".to_string());
+        cfg.enable_update_check = false;
+
+        let switched_devices = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let runtime = CoreRuntime::start_with_audio(
+            cfg,
+            mock_audio_starter_with_switches(
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicBool::new(false)),
+                false,
+                Arc::clone(&switched_devices),
+            ),
+        )
+        .await
+        .unwrap();
+        let handle = runtime.handle();
+
+        let updated = store
+            .update_and_save(
+                &initial,
+                &PersistentConfigPatch {
+                    device: Some(Some("Studio Monitors".to_string())),
+                    ..Default::default()
+                },
+                Some(&handle),
+            )
+            .unwrap();
+
+        assert!(!updated.restart_required);
+        assert!(updated.restart_fields.is_empty());
+        assert_eq!(
+            switched_devices.lock().as_slice(),
+            &[Some("Studio Monitors".to_string())]
+        );
+
+        let cleared = store
+            .update_and_save(
+                &updated.config,
+                &PersistentConfigPatch {
+                    device: Some(None),
+                    ..Default::default()
+                },
+                Some(&handle),
+            )
+            .unwrap();
+        assert!(!cleared.restart_required);
+        assert_eq!(
+            switched_devices.lock().as_slice(),
+            &[Some("Studio Monitors".to_string()), None]
+        );
+
+        runtime.shutdown().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

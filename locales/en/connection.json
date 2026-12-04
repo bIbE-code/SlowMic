@@ -12,6 +12,9 @@
   "qr.unavailable": "Start the server to display the pairing QR code.",
   "stats.buffer": "Buffer",
   "stats.loss": "Loss",
+  "stats.last_loss_ago": "Last loss {seconds}s ago",
+  "stats.no_loss": "No packet loss",
+  "stats.loss_recorded": "{count} packets lost",
   "stats.sample_rate": "Sample Rate",
   "vu.label": "Input Level",
   "label.client": "Client"

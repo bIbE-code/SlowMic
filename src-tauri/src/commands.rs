@@ -99,9 +99,7 @@ pub(crate) fn set_vu_active(controller: State<'_, Arc<CoreController>>, enabled:
 }
 
 #[tauri::command]
-pub(crate) fn preview_glass_transparency(window: WebviewWindow, transparency: u8) {
-    appearance::apply_glass_transparency(&window, transparency);
-}
+pub(crate) fn preview_glass_transparency(_window: WebviewWindow, _transparency: u8) {}
 
 #[tauri::command]
 pub(crate) fn hide_window(app: AppHandle, controller: State<'_, Arc<CoreController>>) {

@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#000000">
+    <title>SlowMic</title>
+    <link rel="icon" type="image/svg+xml" href="slowmic-logo.svg">
+    <link rel="apple-touch-icon" href="slowmic-logo.svg">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <!-- Update banner -->
+    <div id="update-banner" class="update-banner" hidden>
+        <div class="update-banner-inner">
+            <span id="update-text" class="update-text"></span>
+            <div class="update-actions">
+                <a id="update-link" class="update-link" href="#" target="_blank" rel="noopener">Releases ↗</a>
+                <button id="update-dismiss" class="icon-btn" type="button" aria-label="Dismiss update notice">
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"
+                        stroke-linecap="round" aria-hidden="true">
+                        <line x1="4" y1="4" x2="12" y2="12" />
+                        <line x1="12" y1="4" x2="4" y2="12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pairing Screen -->
+    <main id="pair-screen" class="screen active">
+        <div class="pair-shell">
+            <header class="pair-brand">
+                <div class="brand-frame brand-frame-lg">
+                    <img src="slowmic-logo.svg" class="brand-mark" alt="SlowMic">
+                </div>
+                <div class="pair-brand-copy">
+                    <h1 class="pair-title">SlowMic</h1>
+                    <p class="pair-subtitle">Wireless audio input link</p>
+                </div>
+            </header>
+
+            <section class="pair-panel" aria-labelledby="pair-heading">
+                <div class="pair-panel-head">
+                    <h2 id="pair-heading" class="panel-title">Session pairing</h2>
+                    <span class="mono-meta">LAN TLS</span>
+                </div>
+
+                <label for="pin-input" class="field-label">Six-digit PIN</label>
+                <input type="tel" id="pin-input" class="pin-input" maxlength="6" inputmode="numeric" pattern="[0-9]{6}"
+                    required placeholder="000000" autocomplete="off" aria-label="6-digit pairing PIN">
+
+                <button id="pair-btn" class="btn btn-primary" type="button">Connect</button>
+
+                <div id="server-lost" class="server-lost" role="alert" hidden>
+                    <p class="server-lost-msg">Server connection was lost. Reload the page to pair with the new
+                        session certificate.</p>
+                    <button id="reload-btn" class="btn btn-secondary" type="button">Reload</button>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <!-- Main Screen -->
+    <div id="main-screen" class="screen">
+        <!-- Fixed Minimal Top Bar -->
+        <header id="top-bar" class="top-bar">
+            <div class="top-bar-inner">
+                <div class="top-brand">
+                    <img src="slowmic-logo.svg" class="brand-mark-top" alt="SlowMic">
+                </div>
+
+                <div class="top-actions">
+                    <button id="power-save-btn" class="tool-btn" type="button"
+                        aria-label="Enter eco mode to blank display while streaming">
+                        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+                            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="8" cy="8" r="5.5" />
+                            <path d="M8 4.75v3.25l2 1.5" />
+                        </svg>
+                        <span>eco</span>
+                    </button>
+
+                    <button id="fullscreen-btn" class="tool-btn" type="button" aria-label="Toggle fullscreen"
+                        aria-pressed="false">
+                        <svg class="fs-icon-enter" viewBox="0 0 16 16" width="16" height="16" fill="none"
+                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                            aria-hidden="true">
+                            <path d="M2.5 5.5V2.5h3" />
+                            <path d="M13.5 5.5V2.5h-3" />
+                            <path d="M2.5 10.5v3h3" />
+                            <path d="M13.5 10.5v3h-3" />
+                        </svg>
+                        <svg class="fs-icon-exit" viewBox="0 0 16 16" width="16" height="16" fill="none"
+                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"
+                            aria-hidden="true">
+                            <path d="M5.5 2.5v3h-3" />
+                            <path d="M10.5 2.5v3h3" />
+                            <path d="M5.5 13.5v-3h-3" />
+                            <path d="M10.5 13.5v-3h3" />
+                        </svg>
+                        <span class="fs-label">Fullscreen</span>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Pinned Morphing Live Stage -->
+        <section id="live-stage" class="live-stage" aria-label="Live microphone and spectrum">
+            <div class="live-stage-inner">
+                <!-- Left: Microphone Actuator -->
+                <button id="mic-btn" class="mic-btn" type="button" data-state="idle"
+                    aria-label="Start or stop microphone">
+                    <div class="mic-visual-stack">
+                        <div class="mic-throbber" aria-hidden="true">
+                            <svg class="throbber-svg" viewBox="0 0 24 24" width="20" height="20" fill="none">
+                                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.2"
+                                    stroke-width="2" />
+                                <path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2"
+                                    stroke-linecap="round" />
+                            </svg>
+                        </div>
+
+                        <!-- Hand-crafted geometric condenser microphone graphic -->
+                        <svg class="mic-glyph" viewBox="0 0 96 96" width="108" height="108" fill="none"
+                            aria-hidden="true">
+                            <defs>
+                                <clipPath id="mic-capsule-clip">
+                                    <rect x="34" y="13" width="28" height="44" rx="14" />
+                                </clipPath>
+                            </defs>
+                            <!-- Filled capsule (rises smoothly from bottom in streaming state) -->
+                            <g clip-path="url(#mic-capsule-clip)">
+                                <rect class="mic-capsule-fill" x="34" y="13" width="28" height="44" fill="#ffffff" />
+                            </g>
+                            <!-- Acoustic grille knockout lines (visible on filled capsule) -->
+                            <g class="mic-grille" stroke="#000000" stroke-width="2" stroke-linecap="round">
+                                <line x1="41" y1="25" x2="55" y2="25" />
+                                <line x1="39" y1="32" x2="57" y2="32" />
+                                <line x1="41" y1="39" x2="55" y2="39" />
+                            </g>
+                            <!-- Crisp monochrome outline capsule -->
+                            <rect class="mic-capsule-outline" x="34" y="13" width="28" height="44" rx="14"
+                                stroke="#ffffff" stroke-width="2.5" />
+                            <!-- Suspension cradle, stem, and base -->
+                            <path class="mic-cradle" d="M23 44v4a25 25 0 0 0 50 0v-4" stroke="#ffffff"
+                                stroke-width="2.5" stroke-linecap="round" />
+                            <line class="mic-stem" x1="48" y1="73" x2="48" y2="85" stroke="#ffffff" stroke-width="2.5"
+                                stroke-linecap="round" />
+                            <line class="mic-base" x1="34" y1="85" x2="62" y2="85" stroke="#ffffff" stroke-width="2.5"
+                                stroke-linecap="round" />
+                            <!-- Muted diagonal strike-through with black knockout halo -->
+                            <g class="mic-slash-group">
+                                <line class="mic-slash-knockout" x1="18" y1="78" x2="78" y2="18" stroke="#000000"
+                                    stroke-width="7" stroke-linecap="round" />
+                                <line class="mic-slash" x1="18" y1="78" x2="78" y2="18" stroke="#ffffff"
+                                    stroke-width="2.5" stroke-linecap="round" />
+                            </g>
+                        </svg>
+                    </div>
+                </button>
+
+                <!-- Right: Dot-Noise Matrix Audio Spectrum & Dotted VU -->
+                <div class="spectrum-module">
+                    <div class="spectrum-axis" aria-hidden="true">
+                        <span>60 Hz</span>
+                        <span>250 Hz</span>
+                        <span>1 kHz</span>
+                        <span>4 kHz</span>
+                        <span>12 kHz</span>
+                    </div>
+
+                    <div id="spectrum-viewport" class="spectrum-viewport">
+                        <canvas id="spectrum-canvas" aria-label="Live audio frequency spectrum"></canvas>
+                    </div>
+
+                    <div class="vu-row">
+                        <div id="vu-viewport" class="vu-viewport">
+                            <canvas id="vu-canvas" aria-hidden="true"></canvas>
+                        </div>
+                        <span id="vu-level" class="vu-level">-∞ dB</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Scrollable Deck -->
+        <div class="scroll-deck">
+            <div class="hero-spacer" aria-hidden="true"></div>
+
+            <div class="lower-deck">
+                <!-- Telemetry Band -->
+                <section id="telemetry-section" class="telemetry-section" aria-label="Connection telemetry">
+                    <div id="telemetry-primary" class="telemetry-primary">
+                        <div class="metric-cell">
+                            <span class="metric-label">Transport</span>
+                            <span id="stat-transport" class="metric-value">—</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">API RTT</span>
+                            <span id="stat-ping" class="metric-value">—</span>
+                        </div>
+                        <div class="metric-cell">
+                            <span class="metric-label">Loss</span>
+                            <span id="stat-loss" class="metric-value">—</span>
+                        </div>
+                    </div>
+
+                    <div class="telemetry-secondary-wrap">
+                        <div class="telemetry-secondary">
+                            <div class="metric-cell">
+                                <span class="metric-label">Buffer</span>
+                                <span id="stat-buffer" class="metric-value">—</span>
+                            </div>
+                            <div class="metric-cell">
+                                <span class="metric-label">Packets/s</span>
+                                <span id="stat-packets" class="metric-value">0</span>
+                            </div>
+                            <div class="metric-cell">
+                                <span class="metric-label">Uptime</span>
+                                <span id="stat-uptime" class="metric-value">—</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Settings Section -->
+                <section id="settings-section" class="settings-section" aria-labelledby="settings-heading">
+                    <div class="section-head">
+                        <h2 id="settings-heading" class="section-title">Audio controls</h2>
+                        <span class="mono-meta">Synced with server · saved locally</span>
+                    </div>
+
+                    <div class="settings-grid">
+                        <!-- Noise Gate -->
+                        <article class="control-card">
+                            <div class="control-top">
+                                <div class="control-copy">
+                                    <label for="ng-slider" class="control-name">Noise gate</label>
+                                    <span class="control-desc">Suppresses floor below threshold</span>
+                                </div>
+                                <div class="control-right">
+                                    <span id="ng-value" class="control-value">-50 dB</span>
+                                    <button id="ng-reset" class="reset-btn" type="button" title="Reset noise gate"
+                                        aria-label="Reset noise gate to default">
+                                        <svg viewBox="0 0 16 16" width="16" height="16" fill="none"
+                                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                            stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2L3.5 6" />
+                                            <path d="M3.5 3.2V6h2.8" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <input type="range" id="ng-slider" class="slider" min="-100" max="0" step="1" value="-50">
+                            <div class="control-scale" aria-hidden="true">
+                                <span>Off</span>
+                                <span>-50 dB</span>
+                                <span>0 dB</span>
+                            </div>
+                        </article>
+
+                        <!-- Gain -->
+                        <article class="control-card">
+                            <div class="control-top">
+                                <div class="control-copy">
+                                    <label for="gain-slider" class="control-name">Gain</label>
+                                    <span class="control-desc">Perceptual output loudness</span>
+                                </div>
+                                <div class="control-right">
+                                    <span id="gain-value" class="control-value">100%</span>
+                                    <button id="gain-reset" class="reset-btn" type="button" title="Reset gain"
+                                        aria-label="Reset gain to default">
+                                        <svg viewBox="0 0 16 16" width="16" height="16" fill="none"
+                                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                            stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2L3.5 6" />
+                                            <path d="M3.5 3.2V6h2.8" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <input type="range" id="gain-slider" class="slider" min="25" max="300" step="5" value="100">
+                            <div class="control-scale" aria-hidden="true">
+                                <span>25%</span>
+                                <span>100%</span>
+                                <span>300%</span>
+                            </div>
+                        </article>
+
+                        <!-- Latency Recovery -->
+                        <article class="control-card">
+                            <div class="control-top">
+                                <div class="control-copy">
+                                    <label for="lr-slider" class="control-name">Latency recovery</label>
+                                    <span class="control-desc">Server jitter buffer ceiling</span>
+                                </div>
+                                <div class="control-right">
+                                    <span id="lr-value" class="control-value">150 ms</span>
+                                    <button id="lr-reset" class="reset-btn" type="button"
+                                        title="Reset latency recovery" aria-label="Reset latency recovery to default">
+                                        <svg viewBox="0 0 16 16" width="16" height="16" fill="none"
+                                            stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                                            stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2L3.5 6" />
+                                            <path d="M3.5 3.2V6h2.8" />
+                                        </svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <input type="range" id="lr-slider" class="slider" min="50" max="500" step="10" value="150">
+                            <div class="control-scale" aria-hidden="true">
+                                <span>50 ms</span>
+                                <span>150 ms</span>
+                                <span>500 ms</span>
+                            </div>
+                        </article>
+                    </div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- Eco Mode Overlay -->
+    <div id="power-save-overlay" class="power-save-overlay" aria-hidden="true">
+        <div class="power-save-content">
+            <div class="power-save-indicator">Eco mode active</div>
+            <p class="power-save-sub">Microphone streaming remains active in background</p>
+            <button id="exit-power-save-btn" class="btn btn-secondary" type="button">Exit eco mode</button>
+        </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="app.js"></script>
+</body>
+
+</html>

@@ -3,8 +3,10 @@ const listen = window.__TAURI__?.event?.listen;
 
 const MAX_LOG_ENTRIES = 200;
 const STATS_POLL_INTERVAL_MS = 1000;
-const isMacOS = /mac/i.test(navigator.platform || navigator.userAgent || '');
-const MAX_GLASS_TRANSPARENCY = isMacOS ? 90 : 100;
+const BUFFER_WINDOW_MS = 30000;
+const BUFFER_GRID_INTERVAL_MS = 10000;
+const VU_CLIP_THRESHOLD = 0.98;
+const VU_CLIP_HOLD_MS = 250;
 
 const RESTART_FIELD_KEYS = {
   audio_device: 'settings.field.audio_device',
@@ -12,6 +14,8 @@ const RESTART_FIELD_KEYS = {
   network_bind_ip: 'settings.field.network_bind_ip',
   update_check: 'settings.field.update_check',
 };
+
+const copyResetTimers = new WeakMap();
 
 const state = {
   build: {
@@ -37,18 +41,21 @@ const state = {
   logsClearedBelowId: 0,
   statsTimer: null,
   feedbackTimer: null,
-  glassPreviewTimer: null,
   updateCheckInFlight: false,
   lastUpdateCheckOutcome: null,
   manualUpdateInfo: null,
+  bufferExpanded: false,
+  bufferHistory: [],
+  bufferRafId: null,
+  lossExpanded: false,
+  prevPacketsLost: null,
+  lastLossAtMs: null,
+  lossTimer: null,
+  clipHoldUntilMs: 0,
 };
 
 const els = {
   appTitle: document.getElementById('app-title'),
-  appTagline: document.getElementById('app-tagline'),
-  coreStatus: document.getElementById('core-status'),
-  btnLangEn: document.getElementById('btn-lang-en'),
-  btnLangKo: document.getElementById('btn-lang-ko'),
   btnHideWindow: document.getElementById('btn-hide-window'),
   btnPrimaryPower: document.getElementById('btn-primary-power'),
   btnRestart: document.getElementById('btn-restart'),
@@ -73,31 +80,27 @@ const els = {
   labelPin: document.getElementById('label-pin'),
   valPin: document.getElementById('val-pin'),
   btnCopyPin: document.getElementById('btn-copy-pin'),
-  labelCert: document.getElementById('label-cert'),
-  valCert: document.getElementById('val-cert'),
-  btnCopyCert: document.getElementById('btn-copy-cert'),
-  labelClientStatus: document.getElementById('label-client-status'),
-  valClient: document.getElementById('val-client'),
   labelAudioStatus: document.getElementById('label-audio-status'),
   valAudio: document.getElementById('val-audio'),
   labelStatBuffer: document.getElementById('label-stat-buffer'),
+  btnToggleBuffer: document.getElementById('btn-toggle-buffer'),
   valStatBuffer: document.getElementById('val-stat-buffer'),
+  bufferGraphDrawer: document.getElementById('buffer-graph-drawer'),
+  bufferGraphCanvas: document.getElementById('buffer-graph-canvas'),
   labelStatLoss: document.getElementById('label-stat-loss'),
+  btnToggleLoss: document.getElementById('btn-toggle-loss'),
   valStatLoss: document.getElementById('val-stat-loss'),
-  labelStatRate: document.getElementById('label-stat-rate'),
-  valStatRate: document.getElementById('val-stat-rate'),
+  lossDetailDrawer: document.getElementById('loss-detail-drawer'),
+  valLossElapsed: document.getElementById('val-loss-elapsed'),
   labelVu: document.getElementById('label-vu'),
   valVuDb: document.getElementById('val-vu-db'),
+  vuTrack: document.getElementById('vu-track'),
   vuRmsBar: document.getElementById('vu-rms-bar'),
   vuPeakMarker: document.getElementById('vu-peak-marker'),
   settingsForm: document.getElementById('settings-form'),
   headingAppearance: document.getElementById('heading-appearance'),
   labelSetLanguage: document.getElementById('label-set-language'),
   inputLanguage: document.getElementById('input-language'),
-  labelSetTransparency: document.getElementById('label-set-transparency'),
-  valSetTransparency: document.getElementById('val-set-transparency'),
-  inputTransparency: document.getElementById('input-transparency'),
-  hintTransparency: document.getElementById('hint-transparency'),
   headingAudio: document.getElementById('heading-audio'),
   labelSetDevice: document.getElementById('label-set-device'),
   btnRefreshDevices: document.getElementById('btn-refresh-devices'),
@@ -116,6 +119,8 @@ const els = {
   inputPort: document.getElementById('input-port'),
   labelSetBindIp: document.getElementById('label-set-bind-ip'),
   inputBindIp: document.getElementById('input-bind-ip'),
+  labelSetUpdateCheck: document.getElementById('label-set-update-check'),
+  inputUpdateCheck: document.getElementById('input-update-check'),
   btnCheckUpdates: document.getElementById('btn-check-updates'),
   updateCheckStatus: document.getElementById('update-check-status'),
   settingsFeedback: document.getElementById('settings-feedback'),
@@ -124,6 +129,7 @@ const els = {
   logsCount: document.getElementById('logs-count'),
   btnLogsRefresh: document.getElementById('btn-logs-refresh'),
   btnLogsClear: document.getElementById('btn-logs-clear'),
+  btnLogsCopy: document.getElementById('btn-logs-copy'),
   logList: document.getElementById('log-list'),
   logsEmpty: document.getElementById('logs-empty'),
 };
@@ -163,53 +169,6 @@ function showFeedback(message, isError = false) {
   }, 2600);
 }
 
-function clampTransparency(transparency) {
-  return Math.max(0, Math.min(MAX_GLASS_TRANSPARENCY, Math.round(Number(transparency) || 0)));
-}
-
-function applyGlassCss(transparency) {
-  const pct = clampTransparency(transparency);
-  const tNorm = pct / 100;
-  let shellAlpha;
-  let cardAlpha;
-  let altAlpha;
-  let borderAlpha;
-  let logAlpha;
-
-  if (isMacOS) {
-    // Keep the outer Liquid Glass shell translucent up to 90% while making
-    // nested cards and inner boxes substantially more opaque for contrast.
-    shellAlpha = pct === 0 ? 1.0 : Math.max(0.14, 0.94 - tNorm * 0.82);
-    cardAlpha = pct === 0 ? 0.98 : Math.max(0.56, 0.95 - tNorm * 0.42);
-    altAlpha = pct === 0 ? 0.98 : Math.max(0.68, 0.95 - tNorm * 0.30);
-    borderAlpha = 0.14 + tNorm * 0.1;
-    logAlpha = pct === 0 ? 0.98 : Math.max(0.70, 0.95 - tNorm * 0.28);
-  } else {
-    // Windows: 0% -> opaque dark tint; 100% -> cleared glass with crisp borders.
-    shellAlpha = pct === 0 ? 1.0 : pct >= 100 ? 0.04 : Math.max(0.1, 0.94 - tNorm * 0.84);
-    cardAlpha = pct === 0 ? 0.98 : pct >= 100 ? 0.14 : Math.max(0.18, 0.86 - tNorm * 0.68);
-    altAlpha = pct === 0 ? 0.95 : pct >= 100 ? 0.16 : Math.max(0.18, 0.78 - tNorm * 0.6);
-    borderAlpha = pct >= 100 ? 0.24 : 0.12 + tNorm * 0.1;
-    logAlpha = pct === 0 ? 0.96 : pct >= 100 ? 0.2 : Math.max(0.24, 0.82 - tNorm * 0.58);
-  }
-
-  const root = document.documentElement.style;
-  root.setProperty('--glass-bg-alpha', shellAlpha.toFixed(3));
-  root.setProperty('--card-bg-alpha', cardAlpha.toFixed(3));
-  root.setProperty('--card-alt-alpha', altAlpha.toFixed(3));
-  root.setProperty('--glass-border-alpha', borderAlpha.toFixed(3));
-  root.setProperty('--log-bg-alpha', logAlpha.toFixed(3));
-}
-
-function scheduleNativeGlassPreview(transparency) {
-  if (!invoke) return;
-  const pct = clampTransparency(transparency);
-  clearTimeout(state.glassPreviewTimer);
-  state.glassPreviewTimer = setTimeout(() => {
-    void invoke('preview_glass_transparency', { transparency: pct });
-  }, 45);
-}
-
 function setActiveTab(tabName) {
   state.activeTab = tabName;
   for (const btn of els.tabButtons) {
@@ -221,6 +180,8 @@ function setActiveTab(tabName) {
   els.panelSettings.classList.toggle('hidden', tabName !== 'settings');
   els.panelLogs.classList.toggle('hidden', tabName !== 'logs');
   syncStatsTimer();
+  syncBufferGraphLoop();
+  syncLossTimer();
 }
 
 function applyBuildInfo(build) {
@@ -239,10 +200,7 @@ function applyBuildInfo(build) {
 function applyTranslations() {
   document.documentElement.lang = state.language;
   applyBuildInfo(state.build);
-  els.appTagline.textContent = t('app.tagline', 'Wireless LAN Microphone Server');
 
-  els.btnLangEn.classList.toggle('active', state.language === 'en');
-  els.btnLangKo.classList.toggle('active', state.language === 'ko');
   const hideLabel = t('app.tray.hide_ui', 'Hide UI');
   els.btnHideWindow.title = hideLabel;
   els.btnHideWindow.setAttribute('aria-label', hideLabel);
@@ -258,29 +216,18 @@ function applyTranslations() {
 
   els.labelUrl.textContent = t('app.banner.url_label', 'URL');
   els.labelPin.textContent = t('app.banner.pin_label', 'Pairing PIN');
-  els.labelCert.textContent = t('app.banner.cert_label', 'Cert SHA-256');
-  els.labelClientStatus.textContent = t('connection.label.client', 'Client');
   els.labelAudioStatus.textContent = t('audio.settings.device', 'Output Device');
   els.labelStatBuffer.textContent = t('connection.stats.buffer', 'Buffer');
   els.labelStatLoss.textContent = t('connection.stats.loss', 'Loss');
-  els.labelStatRate.textContent = t('connection.stats.sample_rate', 'Sample Rate');
   els.labelVu.textContent = t('connection.vu.label', 'Input Level');
 
-  els.btnCopyUrl.textContent = t('common.copy', 'Copy');
-  els.btnCopyPin.textContent = t('common.copy', 'Copy');
-  els.btnCopyCert.textContent = t('common.copy', 'Copy');
-  els.btnCopyUpdate.textContent = t('common.copy', 'Copy');
+  els.btnCopyUrl.textContent = t('common.copy', 'copy');
+  els.btnCopyPin.textContent = t('common.copy', 'copy');
+  els.btnCopyUpdate.textContent = t('common.copy', 'copy');
+  els.btnLogsCopy.textContent = t('common.copy', 'copy');
 
   els.headingAppearance.textContent = t('settings.section.appearance', 'Appearance');
   els.labelSetLanguage.textContent = t('settings.appearance.language', 'Language');
-  els.labelSetTransparency.textContent = t(
-    'settings.appearance.glass_transparency',
-    'Glass Transparency',
-  );
-  els.hintTransparency.textContent = t(
-    'settings.appearance.glass_transparency_hint',
-    '0% is fully opaque, 100% is fully transparent.',
-  );
 
   els.headingAudio.textContent = t('settings.section.audio', 'Audio');
   els.labelSetDevice.textContent = t('audio.settings.device', 'Output Device');
@@ -296,6 +243,10 @@ function applyTranslations() {
     'settings.network.bind_ip_placeholder',
     'Blank = auto-detect LAN IP',
   );
+  els.labelSetUpdateCheck.textContent = t(
+    'network.settings.update_check',
+    'Check for Updates on Startup',
+  );
 
   els.btnSettingsReset.textContent = t('common.reset', 'Reset');
   els.btnSettingsSave.textContent = t('common.save', 'Save');
@@ -308,28 +259,8 @@ function applyTranslations() {
   renderRestartBanner();
   renderUpdateCheckStatus();
   renderCoreState();
+  renderLossElapsed();
   renderLogs();
-}
-
-function renderStatusBadge(status) {
-  const labelMap = {
-    starting: t('app.status.starting', 'Starting server...'),
-    running: t('app.status.running', 'Server is running'),
-    shutting_down: t('app.status.shutting_down', 'Shutting down server...'),
-    stopped: t('app.status.stopped', 'Server stopped'),
-    failed: t('app.status.failed', 'Server failed to start'),
-  };
-  els.coreStatus.textContent = labelMap[status] || status;
-  els.coreStatus.className = 'badge';
-  if (status === 'running') {
-    els.coreStatus.classList.add('badge-running');
-  } else if (status === 'starting' || status === 'shutting_down') {
-    els.coreStatus.classList.add('badge-starting');
-  } else if (status === 'failed') {
-    els.coreStatus.classList.add('badge-failed');
-  } else {
-    els.coreStatus.classList.add('badge-neutral');
-  }
 }
 
 function renderControlButtons(status) {
@@ -343,8 +274,7 @@ function renderControlButtons(status) {
   els.btnPrimaryPower.textContent = running
     ? t('app.tray.stop_server', 'Stop Server')
     : t('app.tray.start_server', 'Start Server');
-  els.btnPrimaryPower.classList.toggle('btn-danger', running);
-  els.btnPrimaryPower.classList.toggle('btn-primary', !running);
+  els.btnPrimaryPower.classList.toggle('is-stop', running);
 
   const restartLabel = t('settings.restart_now', 'Restart Server');
   els.btnRestart.textContent = restartLabel;
@@ -508,10 +438,21 @@ async function syncQrCode(snapshot, status) {
 }
 
 function setVuMeter(level) {
+  if (!level) {
+    state.clipHoldUntilMs = 0;
+  }
   const rms = Math.max(0, Math.min(1, Number(level?.rms) || 0));
   const peak = Math.max(rms, Math.min(1, Number(level?.peak) || 0));
   const rmsPct = Math.round(Math.pow(rms, 0.5) * 100);
   const peakPct = Math.round(Math.pow(peak, 0.5) * 100);
+
+  const now = Date.now();
+  if (peak >= VU_CLIP_THRESHOLD) {
+    state.clipHoldUntilMs = now + VU_CLIP_HOLD_MS;
+  }
+  const isClipping = Boolean(level) && (peak >= VU_CLIP_THRESHOLD || now < state.clipHoldUntilMs);
+  els.vuTrack.classList.toggle('is-clipping', isClipping);
+  els.valVuDb.classList.toggle('is-clipping', isClipping);
 
   els.vuRmsBar.style.width = `${rmsPct}%`;
   els.vuPeakMarker.style.left = `${Math.min(98, peakPct)}%`;
@@ -525,25 +466,180 @@ function setVuMeter(level) {
   }
 }
 
-function formatTransportName(transport) {
-  if (transport === 'web_transport') {
-    return t('connection.transport.webtransport', 'WebTransport');
+function recordBufferSample(bufferMs, nowMs) {
+  state.bufferHistory.push({ t: nowMs, ms: bufferMs });
+  const cutoff = nowMs - BUFFER_WINDOW_MS - 2000;
+  while (state.bufferHistory.length > 0 && state.bufferHistory[0].t < cutoff) {
+    state.bufferHistory.shift();
   }
-  if (transport === 'web_socket') {
-    return t('connection.transport.websocket', 'WebSocket');
-  }
-  return transport || t('common.unknown', 'Unknown');
 }
 
-function formatCertPreview(hash) {
-  if (!hash) return '—';
-  if (hash.length <= 18) return hash;
-  return `${hash.slice(0, 10)}…${hash.slice(-6)}`;
+function drawBufferGraph() {
+  const canvas = els.bufferGraphCanvas;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(rect.width * dpr);
+  const targetH = Math.round(rect.height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const w = rect.width;
+  const h = rect.height;
+  const now = Date.now();
+  const windowStart = now - BUFFER_WINDOW_MS;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, w, h);
+
+  // Thin gray vertical lines advancing every 10 seconds with zero axis labels
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  const firstTick = Math.ceil(windowStart / BUFFER_GRID_INTERVAL_MS) * BUFFER_GRID_INTERVAL_MS;
+  for (let tick = firstTick; tick <= now; tick += BUFFER_GRID_INTERVAL_MS) {
+    const x = Math.round(((tick - windowStart) / BUFFER_WINDOW_MS) * w) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+  }
+
+  const points = state.bufferHistory.filter((pt) => pt.t >= windowStart - 1500);
+  if (points.length === 0) {
+    return;
+  }
+
+  const thresholdMs = Number(state.coreState.snapshot?.settings?.latency_threshold_ms) || 150;
+  let maxMs = Math.max(100, thresholdMs);
+  for (const pt of points) {
+    if (pt.ms > maxMs) {
+      maxMs = pt.ms;
+    }
+  }
+  const scaleMax = maxMs * 1.15;
+  const topPad = 8;
+  const bottomPad = 4;
+  const plotH = Math.max(1, h - topPad - bottomPad);
+
+  const coords = points.map((pt) => {
+    const x = Math.max(0, Math.min(w, ((pt.t - windowStart) / BUFFER_WINDOW_MS) * w));
+    const norm = Math.max(0, Math.min(1, pt.ms / scaleMax));
+    const y = h - bottomPad - norm * plotH;
+    return { x, y };
+  });
+
+  // White area fill fading downward toward transparent
+  const areaGrad = ctx.createLinearGradient(0, topPad, 0, h);
+  areaGrad.addColorStop(0, 'rgba(255, 255, 255, 0.28)');
+  areaGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+  ctx.beginPath();
+  ctx.moveTo(coords[0].x, h);
+  for (const pt of coords) {
+    ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.lineTo(coords[coords.length - 1].x, h);
+  ctx.closePath();
+  ctx.fillStyle = areaGrad;
+  ctx.fill();
+
+  // Crisp 1.25px white signal line
+  ctx.beginPath();
+  ctx.moveTo(coords[0].x, coords[0].y);
+  for (let i = 1; i < coords.length; i += 1) {
+    ctx.lineTo(coords[i].x, coords[i].y);
+  }
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  // Glowing current point
+  const last = coords[coords.length - 1];
+  ctx.save();
+  ctx.shadowColor = 'rgba(255, 255, 255, 0.9)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(last.x, last.y, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function syncBufferGraphLoop() {
+  const shouldRun =
+    state.bufferExpanded &&
+    state.activeTab === 'connection' &&
+    !document.hidden;
+
+  if (shouldRun && state.bufferRafId === null) {
+    const frame = () => {
+      if (!state.bufferExpanded || state.activeTab !== 'connection' || document.hidden) {
+        state.bufferRafId = null;
+        return;
+      }
+      drawBufferGraph();
+      state.bufferRafId = requestAnimationFrame(frame);
+    };
+    state.bufferRafId = requestAnimationFrame(frame);
+  } else if (!shouldRun && state.bufferRafId !== null) {
+    cancelAnimationFrame(state.bufferRafId);
+    state.bufferRafId = null;
+  }
+}
+
+function renderLossElapsed() {
+  if (!state.lossExpanded) return;
+  const stats = state.coreState.snapshot?.stats;
+  if (!stats || state.coreState.status !== 'running' || !state.coreState.snapshot?.connected) {
+    els.valLossElapsed.textContent = '—';
+    return;
+  }
+
+  if (state.lastLossAtMs !== null) {
+    const seconds = Math.max(0, Math.floor((Date.now() - state.lastLossAtMs) / 1000));
+    els.valLossElapsed.textContent = t(
+      'connection.stats.last_loss_ago',
+      'Last loss {seconds}s ago',
+      { seconds },
+    );
+  } else if ((Number(stats.packets_lost) || 0) > 0) {
+    els.valLossElapsed.textContent = t(
+      'connection.stats.loss_recorded',
+      '{count} packets lost',
+      { count: stats.packets_lost },
+    );
+  } else {
+    els.valLossElapsed.textContent = t('connection.stats.no_loss', 'No packet loss');
+  }
+}
+
+function syncLossTimer() {
+  const shouldRun =
+    state.lossExpanded &&
+    state.activeTab === 'connection' &&
+    !document.hidden;
+
+  if (shouldRun) {
+    renderLossElapsed();
+    if (state.lossTimer === null) {
+      state.lossTimer = setInterval(renderLossElapsed, 1000);
+    }
+  } else if (state.lossTimer !== null) {
+    clearInterval(state.lossTimer);
+    state.lossTimer = null;
+  }
 }
 
 function renderCoreState() {
   const { status, snapshot, error } = state.coreState;
-  renderStatusBadge(status);
   renderControlButtons(status);
   showError(error || null);
 
@@ -555,36 +651,40 @@ function renderCoreState() {
     els.valPin.textContent = snapshot.pairing_pin;
     els.btnCopyPin.disabled = false;
 
-    els.valCert.textContent = formatCertPreview(snapshot.cert_hash_base64);
-    els.valCert.title = snapshot.cert_hash_base64;
-    els.btnCopyCert.disabled = !snapshot.cert_hash_base64;
-
-    if (snapshot.connected) {
-      els.valClient.textContent = t('connection.status.connected', 'Connected via {transport}', {
-        transport: formatTransportName(snapshot.active_transport),
-      });
-      els.valClient.className = 'status-value is-ok';
+    if (snapshot.audio_device_ok) {
+      const configuredDevice = state.config?.audio?.device;
+      els.valAudio.textContent = configuredDevice || t('audio.devices.default', 'Platform default');
+      els.valAudio.className = 'telemetry-value';
     } else {
-      els.valClient.textContent = t('connection.status.waiting', 'Waiting for client connection');
-      els.valClient.className = 'status-value';
+      els.valAudio.textContent = t(
+        'audio.status.device_unavailable',
+        'Audio output device unavailable; waiting to recover',
+      );
+      els.valAudio.className = 'telemetry-value is-muted';
     }
-
-    els.valAudio.textContent = snapshot.audio_device_ok
-      ? t('audio.status.device_ok', 'Audio output device ready')
-      : t(
-          'audio.status.device_unavailable',
-          'Audio output device unavailable; waiting to recover',
-        );
-    els.valAudio.className = snapshot.audio_device_ok
-      ? 'status-value is-ok'
-      : 'status-value is-warn';
+    els.valAudio.title = els.valAudio.textContent;
 
     const stats = snapshot.stats;
+    const isStreaming = status === 'running' && Boolean(snapshot.connected) && Boolean(stats);
+    const now = Date.now();
+
+    if (isStreaming) {
+      recordBufferSample(Number(stats.buffer_ms) || 0, now);
+      const lost = Number(stats.packets_lost) || 0;
+      if (state.prevPacketsLost !== null && lost > state.prevPacketsLost) {
+        state.lastLossAtMs = now;
+      } else if (state.prevPacketsLost !== null && lost < state.prevPacketsLost) {
+        state.lastLossAtMs = null;
+      }
+      state.prevPacketsLost = lost;
+    } else {
+      state.bufferHistory = [];
+      state.prevPacketsLost = null;
+      state.lastLossAtMs = null;
+    }
+
     els.valStatBuffer.textContent = stats ? `${stats.buffer_ms} ms` : '—';
-    els.valStatLoss.textContent = stats ? `${Number(stats.loss_percent).toFixed(1)}%` : '—';
-    els.valStatRate.textContent = snapshot.source_sample_rate
-      ? `${(snapshot.source_sample_rate / 1000).toFixed(1)} kHz`
-      : '—';
+    els.valStatLoss.textContent = stats ? String(stats.packets_lost) : '—';
 
     setVuMeter(snapshot.connected ? snapshot.audio_level : null);
     renderUpdateBanner(snapshot.update_available || state.manualUpdateInfo);
@@ -596,24 +696,24 @@ function renderCoreState() {
     els.valPin.textContent = '—';
     els.btnCopyPin.disabled = true;
 
-    els.valCert.textContent = '—';
-    els.valCert.title = '';
-    els.btnCopyCert.disabled = true;
-
-    els.valClient.textContent = '—';
-    els.valClient.className = 'status-value';
     els.valAudio.textContent = '—';
-    els.valAudio.className = 'status-value';
+    els.valAudio.title = '';
+    els.valAudio.className = 'telemetry-value is-muted';
 
     els.valStatBuffer.textContent = '—';
     els.valStatLoss.textContent = '—';
-    els.valStatRate.textContent = '—';
+    state.bufferHistory = [];
+    state.prevPacketsLost = null;
+    state.lastLossAtMs = null;
     setVuMeter(null);
     renderUpdateBanner(state.manualUpdateInfo);
   }
 
+  renderLossElapsed();
   void syncQrCode(snapshot, status);
   syncStatsTimer();
+  syncBufferGraphLoop();
+  syncLossTimer();
 }
 
 function renderDeviceSelect(selectedValue) {
@@ -646,24 +746,19 @@ function renderDeviceSelect(selectedValue) {
 
 function populateSettingsForm(config) {
   if (!config) return;
-  const effectiveTransparency = clampTransparency(config.appearance.glass_transparency);
   els.inputLanguage.value = config.appearance.language;
-  els.inputTransparency.value = String(effectiveTransparency);
   renderDeviceSelect(config.audio.device || '');
   els.inputNoiseGate.value = String(Math.round(config.audio.noise_gate_db));
   els.inputGain.value = Number(config.audio.gain).toFixed(2);
   els.inputLatency.value = String(config.audio.latency_threshold_ms);
   els.inputPort.value = String(config.network.port);
   els.inputBindIp.value = config.network.bind_ip || '';
+  els.inputUpdateCheck.checked = Boolean(config.network.enable_update_check);
   state.settingsDirty = false;
-  applyGlassCss(effectiveTransparency);
   updateSettingsReadouts();
 }
 
 function updateSettingsReadouts() {
-  const transparency = Number(els.inputTransparency.value || 0);
-  els.valSetTransparency.textContent = `${transparency}%`;
-
   const ngDb = Number(els.inputNoiseGate.value || -100);
   els.valSetNoiseGate.textContent = ngDb <= -100 ? t('common.off', 'Off') : `${ngDb} dB`;
 
@@ -745,6 +840,17 @@ function appendLogEntry(entry) {
   return true;
 }
 
+function formatLogsForClipboard() {
+  return state.logs
+    .map((entry) => {
+      const time = formatLogTime(entry.timestamp_ms);
+      const lvl = String(entry.level || 'info').toUpperCase();
+      const target = entry.target ? ` [${entry.target}]` : '';
+      return `${time} [${lvl}]${target} ${entry.message}`;
+    })
+    .join('\n');
+}
+
 function renderLogs() {
   const list = els.logList;
   const wasNearBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= 24;
@@ -752,6 +858,7 @@ function renderLogs() {
   els.logsCount.textContent = t('app.logs.count', '{count} entries', {
     count: state.logs.length,
   });
+  els.btnLogsCopy.disabled = state.logs.length === 0;
 
   if (state.logs.length === 0) {
     list.replaceChildren(els.logsEmpty);
@@ -803,11 +910,16 @@ async function copyTextWithFeedback(button, text) {
   if (!text || !navigator.clipboard?.writeText) return;
   try {
     await navigator.clipboard.writeText(text);
-    const original = button.textContent;
-    button.textContent = t('common.copied', 'Copied');
-    setTimeout(() => {
-      button.textContent = t('common.copy', original || 'Copy');
+    const prevTimer = copyResetTimers.get(button);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    button.textContent = t('common.copied', 'copied');
+    const timer = setTimeout(() => {
+      button.textContent = t('common.copy', 'copy');
+      copyResetTimers.delete(button);
     }, 1200);
+    copyResetTimers.set(button, timer);
   } catch (err) {
     showError(String(err));
   }
@@ -889,7 +1001,6 @@ function handleCoreEvent(event) {
     case 'appearance_changed':
       if (state.config && event.appearance) {
         state.config.appearance = { ...event.appearance };
-        applyGlassCss(event.appearance.glass_transparency);
         if (!state.settingsDirty) {
           populateSettingsForm(state.config);
         }
@@ -945,12 +1056,6 @@ function wireEvents() {
     });
   }
 
-  els.btnLangEn.addEventListener('click', () => {
-    void switchLanguage('en');
-  });
-  els.btnLangKo.addEventListener('click', () => {
-    void switchLanguage('ko');
-  });
   els.btnHideWindow.addEventListener('click', () => {
     if (invoke) {
       void invoke('hide_window');
@@ -976,22 +1081,26 @@ function wireEvents() {
   els.btnCopyPin.addEventListener('click', () => {
     void copyTextWithFeedback(els.btnCopyPin, state.coreState.snapshot?.pairing_pin);
   });
-  els.btnCopyCert.addEventListener('click', () => {
-    void copyTextWithFeedback(els.btnCopyCert, state.coreState.snapshot?.cert_hash_base64);
-  });
   els.btnCopyUpdate.addEventListener('click', () => {
     void copyTextWithFeedback(els.btnCopyUpdate, els.updateBanner.dataset.url);
   });
 
-  els.inputLanguage.addEventListener('change', () => {
-    void switchLanguage(els.inputLanguage.value);
+  els.btnToggleBuffer.addEventListener('click', () => {
+    state.bufferExpanded = !state.bufferExpanded;
+    els.btnToggleBuffer.setAttribute('aria-expanded', state.bufferExpanded ? 'true' : 'false');
+    els.bufferGraphDrawer.classList.toggle('hidden', !state.bufferExpanded);
+    syncBufferGraphLoop();
   });
 
-  els.inputTransparency.addEventListener('input', () => {
-    state.settingsDirty = true;
-    applyGlassCss(els.inputTransparency.value);
-    scheduleNativeGlassPreview(els.inputTransparency.value);
-    updateSettingsReadouts();
+  els.btnToggleLoss.addEventListener('click', () => {
+    state.lossExpanded = !state.lossExpanded;
+    els.btnToggleLoss.setAttribute('aria-expanded', state.lossExpanded ? 'true' : 'false');
+    els.lossDetailDrawer.classList.toggle('hidden', !state.lossExpanded);
+    syncLossTimer();
+  });
+
+  els.inputLanguage.addEventListener('change', () => {
+    void switchLanguage(els.inputLanguage.value);
   });
 
   for (const input of [els.inputNoiseGate, els.inputGain, els.inputLatency]) {
@@ -1001,7 +1110,7 @@ function wireEvents() {
     });
   }
 
-  for (const input of [els.inputDevice, els.inputPort, els.inputBindIp]) {
+  for (const input of [els.inputDevice, els.inputPort, els.inputBindIp, els.inputUpdateCheck]) {
     input.addEventListener('change', () => {
       state.settingsDirty = true;
     });
@@ -1018,7 +1127,6 @@ function wireEvents() {
   els.btnSettingsReset.addEventListener('click', () => {
     if (state.config) {
       populateSettingsForm(state.config);
-      scheduleNativeGlassPreview(state.config.appearance.glass_transparency);
       showFeedback('');
     }
   });
@@ -1037,7 +1145,6 @@ function wireEvents() {
     const bindIpVal = els.inputBindIp.value.trim();
 
     const patch = {
-      glass_transparency: clampTransparency(els.inputTransparency.value),
       language: els.inputLanguage.value,
       device: deviceRaw.trim().length > 0 ? deviceRaw : null,
       noise_gate_db: Number(els.inputNoiseGate.value),
@@ -1045,6 +1152,7 @@ function wireEvents() {
       latency_threshold_ms: Number(els.inputLatency.value),
       port,
       bind_ip: bindIpVal.length > 0 ? bindIpVal : null,
+      enable_update_check: Boolean(els.inputUpdateCheck.checked),
     };
 
     els.btnSettingsSave.disabled = true;
@@ -1053,6 +1161,7 @@ function wireEvents() {
       const result = await invoke('update_config', { patch });
       state.config = result.config;
       populateSettingsForm(result.config);
+      renderCoreState();
       showFeedback(t('settings.saved', 'Settings saved.'));
 
       if (result.restart_required && Array.isArray(result.restart_fields)) {
@@ -1084,6 +1193,11 @@ function wireEvents() {
     renderLogs();
   });
 
+  els.btnLogsCopy.addEventListener('click', () => {
+    if (state.logs.length === 0) return;
+    void copyTextWithFeedback(els.btnLogsCopy, formatLogsForClipboard());
+  });
+
   document.addEventListener('visibilitychange', () => {
     const visible = !document.hidden;
     if (invoke) {
@@ -1094,14 +1208,12 @@ function wireEvents() {
       void loadLogs();
     }
     syncStatsTimer();
+    syncBufferGraphLoop();
+    syncLossTimer();
   });
 }
 
 async function init() {
-  if (isMacOS) {
-    document.documentElement.classList.add('platform-macos');
-    els.inputTransparency.max = String(MAX_GLASS_TRANSPARENCY);
-  }
   wireEvents();
 
   if (!invoke) {

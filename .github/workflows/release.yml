@@ -1,0 +1,246 @@
+# SlowMic Lite release workflow.
+# Triggers automatically on `v*` tag pushes and supports manual `workflow_dispatch`.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag override (e.g. v0.1.0); defaults to Cargo.toml version"
+        required: false
+        type: string
+      draft:
+        description: "Create GitHub Release as a draft"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  licenses:
+    name: Verify Dependencies & Generate Third-Party Licenses
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify Ring-Only Desktop Dependencies
+        shell: bash
+        run: |
+          if cargo tree -p slowmic-desktop --edges normal | grep -E "aws-lc|alsa|clap|qr2term"; then
+            echo "Forbidden dependency detected in slowmic-desktop dependency tree" >&2
+            exit 1
+          fi
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Generate THIRD-PARTY-LICENSES.html
+        run: cargo about generate --workspace about.hbs -o THIRD-PARTY-LICENSES.html
+
+      - name: Upload third-party license notice
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.html
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: [licenses]
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: release-macos-${{ matrix.target }}
+
+      - name: Install Tauri CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Build macOS DMG
+        run: cargo tauri build --ci --bundles dmg --target ${{ matrix.target }} -- --locked
+
+      - name: Stage macOS release asset
+        shell: bash
+        run: |
+          RAW_TAG="${{ inputs.version || github.ref_name }}"
+          if [[ "$RAW_TAG" == v* ]]; then
+            VERSION="${RAW_TAG#v}"
+          else
+            VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          fi
+          DMG_PATH="$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+          if [[ -z "$DMG_PATH" ]]; then
+            echo "No .dmg produced for ${{ matrix.target }}" >&2
+            exit 1
+          fi
+          mkdir -p dist-assets
+          cp "$DMG_PATH" "dist-assets/SlowMic-Lite-${VERSION}-macos-${{ matrix.arch }}.dmg"
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist-assets/*
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: [licenses]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x86_64
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            arch: aarch64
+            os: windows-11-arm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          key: release-windows-${{ matrix.target }}
+
+      - name: Install Tauri CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Download THIRD-PARTY-LICENSES.html
+        uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+          path: .
+
+      - name: Build standalone Windows executable
+        run: cargo tauri build --ci --no-bundle --target ${{ matrix.target }} -- --locked
+
+      - name: Package standalone EXE and portable ZIP
+        shell: pwsh
+        run: |
+          $rawTag = "${{ inputs.version || github.ref_name }}"
+          if ($rawTag -match '^v(.+)$') {
+            $version = $Matches[1]
+          } elseif ((Get-Content Cargo.toml -Raw) -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            throw "Failed to determine package version"
+          }
+
+          $exePath = "target/${{ matrix.target }}/release/slowmic-desktop.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Missing built executable: $exePath"
+          }
+
+          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          Copy-Item $exePath "dist-assets/SlowMic-Lite-$version-windows-${{ matrix.arch }}.exe"
+
+          $zipPath = Join-Path (Get-Location) "dist-assets/SlowMic-Lite-$version-windows-${{ matrix.arch }}-portable.zip"
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            # Explicit `user/` directory entry activates Windows portable mode on extraction.
+            $zip.CreateEntry("user/") | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path $exePath).Path, "SlowMic Lite.exe") | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "LICENSE.md").Path, "LICENSE.md") | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "THIRD-PARTY-LICENSES.html").Path, "THIRD-PARTY-LICENSES.html") | Out-Null
+          } finally {
+            $zip.Dispose()
+          }
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist-assets/*
+
+  release:
+    name: Create GitHub Release
+    needs: [licenses, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+
+      - name: Collect assets and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find release-staging -type f -exec mv {} release-assets/ \;
+          (
+            cd release-assets
+            LC_ALL=C sha256sum * > ../SHA256SUMS.txt
+          )
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          ls -la release-assets
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RAW_TAG="${{ inputs.version || github.ref_name }}"
+          if [[ "$RAW_TAG" == v* ]]; then
+            TAG="$RAW_TAG"
+          else
+            VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+            TAG="v${VERSION}"
+          fi
+          FLAGS=()
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.draft }}" == "true" ]]; then
+            FLAGS+=(--draft)
+          elif [[ "${{ github.event_name }}" == "push" ]]; then
+            FLAGS+=(--draft)
+          fi
+          gh release create "$TAG" release-assets/* \
+            --title "SlowMic Lite $TAG" \
+            --generate-notes \
+            "${FLAGS[@]}"

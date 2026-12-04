@@ -1,73 +1,31 @@
-//! Native OS appearance (0-100% glassmorphism) and platform-specific UX:
+//! Native OS window presentation and platform-specific UX:
 //! - macOS: `ActivationPolicy::Accessory` menu bar `NSPanel` popover anchored
 //!   to the tray icon via `tauri-plugin-positioner` with resign-key dismissal,
-//!   rendered using `window-vibrancy` Liquid Glass (`NSGlassEffectView`) or
-//!   `NSVisualEffectView` fallback.
-//! - Windows: frameless transparent floating window with `Acrylic`/`Mica`
-//!   compositing (`DWMSBT_TRANSIENTWINDOW` on Windows 11, SWCA on Windows 10)
-//!   that preserves user drag position.
+//!   rendered as an opaque pitch-black `#000000` surface with `0px` square corners.
+//! - Windows: opaque pitch-black `#000000` frameless floating window with DWM
+//!   square corners (`DWMWCP_DONOTROUND`) and no OS border tint (`DWMWA_COLOR_NONE`),
+//!   preserving user drag position.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow};
-use tracing::{debug, warn};
+#[cfg(target_os = "macos")]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Manager, WebviewWindow};
+#[cfg(target_os = "macos")]
+use tracing::warn;
 
 use crate::core_bridge::CoreController;
 
-const CORNER_RADIUS_PX: f64 = 14.0;
-const CLEAR_GLASS_THRESHOLD_PCT: u8 = 70;
+#[cfg(any(target_os = "macos", test))]
 const REOPEN_DEBOUNCE_MS: u64 = 250;
-#[cfg(any(target_os = "macos", test))]
-pub(crate) const MACOS_MAX_GLASS_TRANSPARENCY: u8 = 90;
-
-/// Cap persisted `glass_transparency` to macOS's effective ceiling (`90%`)
-/// so macOS Liquid Glass stays visible and readable instead of turning 100% clear.
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn effective_macos_transparency(transparency: u8) -> u8 {
-    transparency.min(MACOS_MAX_GLASS_TRANSPARENCY)
-}
-
-/// Native window backdrop mode derived from `appearance.glass_transparency` (`0..=100`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GlassBackdropMode {
-    /// `0%`: Native glass/acrylic backdrop cleared; CSS shell renders opaque.
-    Opaque,
-    /// `1..=69%`: Standard frosted/regular glass (`NSGlassEffectViewStyle::Regular` / Acrylic).
-    RegularGlass,
-    /// `70..=99%`: High-transparency clear glass (`NSGlassEffectViewStyle::Clear` / light Acrylic).
-    ClearGlass,
-    /// `100%`: Native backdrop cleared so desktop wallpaper shows cleanly behind thin UI tint.
-    FullyTransparent,
-}
-
-/// Classify persisted `glass_transparency` (`0..=100`) into a native backdrop mode.
-pub(crate) fn classify_glass_mode(transparency: u8) -> GlassBackdropMode {
-    match transparency.min(100) {
-        0 => GlassBackdropMode::Opaque,
-        1..=69 => GlassBackdropMode::RegularGlass,
-        70..=99 => GlassBackdropMode::ClearGlass,
-        _ => GlassBackdropMode::FullyTransparent,
-    }
-}
-
-/// Compute Win10 SWCA fallback tint alpha (`u8`) inversely from `glass_transparency` (`0..=100`).
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_acrylic_alpha(transparency: u8) -> u8 {
-    let pct = transparency.min(100);
-    if pct == 0 {
-        255
-    } else if pct >= 100 {
-        0
-    } else {
-        // Maps 1..=99% smoothly to alpha ~235..=24.
-        let remaining = u16::from(100 - pct);
-        ((remaining * 215) / 100 + 22).min(255) as u8
-    }
-}
 
 /// Return current Unix epoch milliseconds for lightweight click/focus debounce.
+#[cfg(target_os = "macos")]
 pub(crate) fn current_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -77,6 +35,7 @@ pub(crate) fn current_epoch_ms() -> u64 {
 
 /// Prevent a tray left-click from immediately reopening the macOS popover right
 /// after clicking the tray icon caused `window_did_resign_key` to hide it.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn should_suppress_reopen_after_resign(last_resign_ms: u64, now_ms: u64) -> bool {
     last_resign_ms > 0 && now_ms.saturating_sub(last_resign_ms) < REOPEN_DEBOUNCE_MS
 }
@@ -106,84 +65,41 @@ pub(crate) fn anchor_popover_below_rect(
     (raw_x.clamp(monitor.x, max_x), raw_y.clamp(monitor.y, max_y))
 }
 
-/// Apply native OS translucency/glass effect according to `transparency` (`0..=100`).
-/// Always executes AppKit/DWM calls on the main thread and clears prior layers
-/// first so live slider previews never stack duplicate views.
-pub(crate) fn apply_glass_transparency(window: &WebviewWindow, transparency: u8) {
-    let clamped = transparency.min(100);
-    let win = window.clone();
-    if let Err(err) = window.run_on_main_thread(move || {
-        apply_glass_on_main_thread(&win, clamped);
-    }) {
-        warn!("Failed to schedule glass transparency update on main thread: {err}");
-    }
-}
-
-fn apply_glass_on_main_thread(window: &WebviewWindow, transparency: u8) {
-    #[cfg(target_os = "macos")]
-    {
-        use window_vibrancy::{
-            apply_liquid_glass, apply_vibrancy, clear_liquid_glass, clear_vibrancy,
-            LiquidGlassOptions, NSGlassEffectViewStyle, NSVisualEffectMaterial,
-            NSVisualEffectState,
-        };
-
-        let effective = effective_macos_transparency(transparency);
-        let mode = classify_glass_mode(effective);
-
-        let _ = clear_liquid_glass(window);
-        let _ = clear_vibrancy(window);
-
-        match mode {
-            GlassBackdropMode::Opaque | GlassBackdropMode::FullyTransparent => {}
-            GlassBackdropMode::RegularGlass | GlassBackdropMode::ClearGlass => {
-                let style = if effective >= CLEAR_GLASS_THRESHOLD_PCT {
-                    NSGlassEffectViewStyle::Clear
-                } else {
-                    NSGlassEffectViewStyle::Regular
-                };
-                let options = LiquidGlassOptions::new(style)
-                    .radius(CORNER_RADIUS_PX)
-                    .interactive(true);
-
-                if let Err(glass_err) = apply_liquid_glass(window, options) {
-                    debug!(
-                        "Liquid Glass unavailable ({glass_err}); falling back to NSVisualEffectView"
-                    );
-                    if let Err(vib_err) = apply_vibrancy(
-                        window,
-                        NSVisualEffectMaterial::Popover,
-                        Some(NSVisualEffectState::Active),
-                        Some(CORNER_RADIUS_PX),
-                    ) {
-                        warn!("Failed to apply macOS vibrancy fallback: {vib_err}");
-                    }
-                }
-            }
-        }
+#[cfg(target_os = "windows")]
+fn configure_windows_opaque_square_window(window: &WebviewWindow) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_blur, clear_mica};
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
-        let mode = classify_glass_mode(transparency);
-
-        let _ = clear_acrylic(window);
-        let _ = clear_mica(window);
-        let _ = clear_blur(window);
-
-        match mode {
-            GlassBackdropMode::Opaque | GlassBackdropMode::FullyTransparent => {}
-            GlassBackdropMode::RegularGlass | GlassBackdropMode::ClearGlass => {
-                let alpha = windows_acrylic_alpha(transparency);
-                if let Err(acrylic_err) = apply_acrylic(window, Some((18, 21, 27, alpha))) {
-                    debug!("Windows Acrylic unavailable ({acrylic_err}); falling back to Mica");
-                    if let Err(mica_err) = apply_mica(window, Some(true)) {
-                        warn!("Failed to apply Windows Mica fallback: {mica_err}");
-                    }
-                }
-            }
+    if let Ok(hwnd) = window.hwnd() {
+        let corner_pref = DWMWCP_DONOTROUND;
+        let border_none = DWMWA_COLOR_NONE;
+        // SAFETY: `hwnd.0` is a valid top-level HWND owned by Tauri on the main thread,
+        // and each attribute pointer references a stack `u32` of size `size_of::<u32>()`.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner_pref as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_BORDER_COLOR,
+                (&border_none as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
         }
     }
 }
@@ -213,8 +129,8 @@ mod macos_panel {
         })
     }
 
-    /// Convert the `main` Tauri window into a floating `NSPanel` popover configured
-    /// to sit across all Spaces / full-screen apps and auto-dismiss on focus loss.
+    /// Convert the `main` Tauri window into an opaque square floating `NSPanel`
+    /// popover configured to sit across all Spaces / full-screen apps and auto-dismiss on focus loss.
     pub(crate) fn setup_macos_panel(
         app: &AppHandle,
         window: &WebviewWindow,
@@ -233,9 +149,9 @@ mod macos_panel {
         panel.set_floating_panel(true);
         panel.set_hides_on_deactivate(false);
         panel.set_released_when_closed(false);
-        panel.set_transparent(true);
+        panel.set_transparent(false);
         panel.set_has_shadow(true);
-        panel.set_corner_radius(CORNER_RADIUS_PX);
+        panel.set_corner_radius(0.0);
 
         if let Err(err) = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into()) {
             warn!("Failed to add NonactivatingPanel style mask: {err}");
@@ -376,20 +292,21 @@ mod macos_panel {
     }
 }
 
-/// Initialize platform-specific desktop shell behavior (macOS `NSPanel` popover
-/// or Windows centered transparent floating window) and apply initial glass effect.
+/// Initialize platform-specific desktop shell behavior (macOS opaque square `NSPanel`
+/// popover or Windows centered opaque square window).
 pub(crate) fn setup_native_window(
     app: &AppHandle,
     window: &WebviewWindow,
     controller: &Arc<CoreController>,
     last_resign_ms: Arc<AtomicU64>,
-    initial_transparency: u8,
 ) {
     let win_for_main = window.clone();
     let app_for_main = app.clone();
     let ctrl_for_main = Arc::clone(controller);
 
     let _ = window.run_on_main_thread(move || {
+        let _ = win_for_main.set_background_color(Some(tauri::window::Color(0, 0, 0, 255)));
+
         #[cfg(target_os = "macos")]
         {
             macos_panel::setup_macos_panel(
@@ -404,10 +321,9 @@ pub(crate) fn setup_native_window(
         #[cfg(target_os = "windows")]
         {
             let _ = (app_for_main, ctrl_for_main, last_resign_ms);
+            configure_windows_opaque_square_window(&win_for_main);
             let _ = win_for_main.center();
         }
-
-        apply_glass_on_main_thread(&win_for_main, initial_transparency.min(100));
     });
 }
 
@@ -490,49 +406,7 @@ pub(crate) fn toggle_popover_window(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        anchor_popover_below_rect, classify_glass_mode, effective_macos_transparency,
-        should_suppress_reopen_after_resign, windows_acrylic_alpha, GlassBackdropMode, RectI32,
-    };
-
-    #[test]
-    fn glass_mode_thresholds_cover_full_percentage_range() {
-        assert_eq!(classify_glass_mode(0), GlassBackdropMode::Opaque);
-        assert_eq!(classify_glass_mode(1), GlassBackdropMode::RegularGlass);
-        assert_eq!(classify_glass_mode(30), GlassBackdropMode::RegularGlass);
-        assert_eq!(classify_glass_mode(69), GlassBackdropMode::RegularGlass);
-        assert_eq!(classify_glass_mode(70), GlassBackdropMode::ClearGlass);
-        assert_eq!(classify_glass_mode(99), GlassBackdropMode::ClearGlass);
-        assert_eq!(
-            classify_glass_mode(100),
-            GlassBackdropMode::FullyTransparent
-        );
-        assert_eq!(
-            classify_glass_mode(150),
-            GlassBackdropMode::FullyTransparent
-        );
-    }
-
-    #[test]
-    fn macos_transparency_caps_at_ninety_percent() {
-        assert_eq!(effective_macos_transparency(0), 0);
-        assert_eq!(effective_macos_transparency(30), 30);
-        assert_eq!(effective_macos_transparency(90), 90);
-        assert_eq!(effective_macos_transparency(100), 90);
-        assert_eq!(
-            classify_glass_mode(effective_macos_transparency(100)),
-            GlassBackdropMode::ClearGlass
-        );
-    }
-
-    #[test]
-    fn windows_acrylic_alpha_is_monotonic_and_bounded() {
-        assert_eq!(windows_acrylic_alpha(0), 255);
-        assert_eq!(windows_acrylic_alpha(100), 0);
-        assert!(windows_acrylic_alpha(1) > windows_acrylic_alpha(50));
-        assert!(windows_acrylic_alpha(50) > windows_acrylic_alpha(99));
-        assert!(windows_acrylic_alpha(99) >= 20);
-    }
+    use super::{anchor_popover_below_rect, should_suppress_reopen_after_resign, RectI32};
 
     #[test]
     fn reopen_debounce_suppresses_click_right_after_resign_key() {

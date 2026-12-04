@@ -37,22 +37,23 @@ SlowMic/
 │       └── assets.rs           # Hybrid static server (`<exe_dir>/web/` → `./web/` → embedded `web/`)
 ├── src-tauri/                  # Workspace desktop shell crate `slowmic-desktop` (Tauri v2, `slow` feature)
 │   ├── Cargo.toml
-│   ├── tauri.conf.json         # `SlowMic Lite`, `0.1.0`, `com.slowmic.lite`, `420x540` frameless transparent
+│   ├── tauri.conf.json         # `SlowMic Lite`, `0.1.0`, `com.slowmic.lite`, `420x540` frameless opaque black
 │   ├── capabilities/default.json
-│   ├── icons/                  # Active Tauri bundle icons
+│   ├── icons/                  # Active Tauri bundle (`icon.*`, PNGs) & theme tray icons (`tray-{dark,light,macos}.png`)
 │   └── src/
-│       ├── main.rs             # Single-process Tauri entry, `ActivationPolicy::Accessory`, `RunEvent` exit
+│       ├── main.rs             # Single-process Tauri entry, `ActivationPolicy::Accessory`, theme sync, `RunEvent` exit
 │       ├── core_bridge.rs      # `CoreController`, `CoreSlot`, `ExitTransition` (`exit_phase`), `ShellEventSink`, QR SVG
 │       ├── commands.rs         # 16 `#[tauri::command]` handlers
-│       ├── appearance.rs       # Native glass (`window-vibrancy`) & macOS `SlowMicPanel` (`NSPanel`)
-│       └── tray.rs             # `TrayController` (`slowmic-tray`), dynamic Option A & localized labels
+│       ├── appearance.rs       # Opaque square `#000000` window (`DwmSetWindowAttribute` on Win) & macOS `SlowMicPanel` (`NSPanel`)
+│       └── tray.rs             # `TrayController` (`slowmic-tray`), theme-aware tray icons, Option A & localized labels
 ├── desktop-ui/                 # Desktop shell frontend (`index.html`, `style.css`, `app.js`; strict CSP)
-├── web/                        # Mobile/desktop browser client (`index.html`, `style.css`, `app.js`, `worklet.js`)
+├── web/                        # Mobile/desktop browser client (`index.html`, `style.css`, `app.js`, `worklet.js`, `slowmic-logo.svg`)
+├── custom_web/                 # Optional custom web UI themes & authoring guidelines (`README.md`, `AGENTS.md`)
 ├── locales/{en,ko}/*.json      # Domain-split translations (`app`, `audio`, `common`, `connection`, `errors`, `network`, `notifications`, `settings`)
-├── assets/icons/               # Source icons (`slowmic.ico`, `slowmic_lite.ico`, `slowmic*_icon.png`)
-├── .github/workflows/ci.yml    # GitHub Actions CI (`fmt`, `check`, `clippy`, `test`, `ring`-only check)
+├── assets/icons/               # Source icons (`slowmic.ico`, `slowmic_lite.ico`, `slowmic*_icon.png`, `slowmic_just.svg`)
+├── .github/workflows/          # `ci.yml` + `release.yml` (4-target macOS DMG & Windows EXE/portable ZIP)
 ├── about.{toml,hbs}            # `cargo-about` third-party license template & config
-└── scripts/                    # `verify.sh` (fmt/test/check/clippy/JS), `test-web.mjs`
+└── scripts/                    # `verify.sh` (fmt/test/check/clippy/desktop/ring-only/JS), `test-web.mjs`
 ```
 
 ---
@@ -93,7 +94,7 @@ flowchart TD
 - **Output Resampler & Supervisor (`src/audio/output.rs`):**
   - Dynamic source rate via `Arc<AtomicU32>`; Catmull-Rom 4-point cubic interpolation (2-sample group delay) with `RESAMPLE_CHUNK` (`64`) batch draining and mono-to-all-channel duplication.
   - **Latency Recovery:** Always armed in `50..=500 ms` (`LATENCY_THRESHOLD_{MIN,MAX}_MS`, default `150 ms`; legacy `0` maps to `500 ms`). Exceeding the rate-scaled limit trims oldest samples down to `PREBUFFER_MS` (`~30 ms`) with a 3s cooldown.
-  - **Device Supervision (`spawn_output_supervisor`):** Owns the `!Send` `cpal::Stream` on its thread (defaulting to `"CABLE Input"` on Windows / `"BlackHole"` on macOS); rebuilds on stream error every 1s while toggling `StreamState.device_ok` and notifying Core. `OutputSupervisorHandle::shutdown()` joins synchronously.
+  - **Device Supervision (`spawn_output_supervisor`):** Owns the `!Send` `cpal::Stream` on its thread (defaulting to `"CABLE Input"` on Windows / `"BlackHole"` on macOS); enters standby (`device_ok = false`, polling every 1s) instead of failing startup if no initial matching output device is present so the server still launches and Settings can choose another output device, supports live hot-swapping via `SwitchDevice(Option<String>)` with stream-generation gating against stale `DeviceError` callbacks, and rebuilds on stream error while toggling `StreamState.device_ok` and notifying Core. `OutputSupervisorHandle::shutdown()` joins synchronously.
 
 ---
 
@@ -101,7 +102,7 @@ flowchart TD
 
 `CoreRuntime` and `CoreHandle` encapsulate lifecycle, networking, audio supervision, config, i18n, and logs independently of any UI:
 
-- **`runtime.rs`:** Pre-validates PIN (`6` digits) and bind IP, initializes audio output, generates in-memory TLS identity, pre-binds HTTPS `TcpListener`, and waits on `https_ready_tx` / `wt_ready_tx` before entering `CoreLifecycle::Running`. Optional 20 Hz `CoreEvent::AudioLevel` task sleeps on `tokio::sync::Notify` at 0% CPU when disabled (`set_audio_level_enabled(false)`).
+- **`runtime.rs`:** Pre-validates PIN (`6` digits) and bind IP, initializes audio output, generates in-memory TLS identity, pre-binds HTTPS `TcpListener`, and waits on `https_ready_tx` / `wt_ready_tx` before entering `CoreLifecycle::Running`. `CoreHandle::set_output_device` hot-swaps the audio output device without restarting Core. Optional 20 Hz `CoreEvent::AudioLevel` task sleeps on `tokio::sync::Notify` at 0% CPU when disabled (`set_audio_level_enabled(false)`).
 - **`events.rs`:** Exposes `BuildInfo` (`edition: AppEdition::{Lite, Standard}`, `display_name: "SlowMic Lite" | "SlowMic"`, `version`, `capabilities: AppCapabilities { slow_dsp }`) derived from `cfg!(feature = "slow")`, plus `CoreSnapshot`, `CoreEvent`, `CoreSettings`, `CoreStats`, `AudioLevel`, `UpdateInfo`, `CoreLogEntry`, and dB/linear helpers.
 - **`config.rs` (`ConfigStore`, `PersistentConfig` schema v1):**
   - **Config paths:**
@@ -109,7 +110,7 @@ flowchart TD
     - Windows (standard): `%APPDATA%\SlowMic\config.yaml` (`resolve_windows_config_dir`).
     - macOS: `~/Library/Application Support/SlowMic/config.yaml` (`resolve_macos_config_dir`; never portable).
   - **Persisted fields:** `appearance.{glass_transparency (0..=100), language}`, `audio.{device, noise_gate_db (-100..=0), gain (0.1..=6.3), latency_threshold_ms (50..=500)}`, `network.{port (1..=65535), bind_ip, enable_update_check}`. Ephemeral PINs, tokens, and TLS keys are never persisted.
-  - **Atomic persistence & patching:** Unique sibling temp file + `sync_all()` + `fs::rename` (macOS) / `MoveFileExW` (Windows). Malformed or unsupported-version YAML returns an error without touching disk; unknown keys are tolerated. `PersistentConfigPatch` uses `deserialize_double_option` (`null` clears `device`/`bind_ip`) and classifies runtime-live vs `RestartRequiredField`.
+  - **Atomic persistence & patching:** Unique sibling temp file + `sync_all()` + `fs::rename` (macOS) / `MoveFileExW` (Windows). Malformed or unsupported-version YAML returns an error without touching disk; unknown keys are tolerated. `PersistentConfigPatch` uses `deserialize_double_option` (`null` clears `device`/`bind_ip`), applies `audio.device` live via `CoreHandle::set_output_device`, and classifies runtime-live vs `RestartRequiredField`.
 - **`i18n.rs`:** Embeds `locales/<lang>/<domain>.json` via `rust-embed` as `<domain>.<key>` with `"en"` fallback and runtime `Localizer` switching.
 - **`network.rs`:** `detect_lan_ip` filters `0.0.0.0/8`, loopback, link-local, multicast/reserved, and RFC 2544 `198.18.0.0/15` (fake-ip proxy TUNs), then ranks RFC 1918 > CGNAT/IPv6 > public IPv4 while deprioritizing virtual adapters (`is_virtual_adapter`). `url_host` brackets IPv6 literals.
 - **`log_buffer.rs`:** Bounded `VecDeque<CoreLogEntry>` (`DEFAULT_LOG_CAPACITY = 256`) fed by `CoreLogLayer` (`tracing_subscriber::Layer`).
@@ -159,16 +160,16 @@ AppState {             // HTTP-layer state (wraps StreamState)
 
 ## 5. Desktop Shell (`src-tauri/` & `desktop-ui/`)
 
-- **Lifecycle Bridge (`src-tauri/src/core_bridge.rs`):** `CoreController` runs in-process on Tauri's Tokio runtime (`tokio::sync::Mutex<CoreSlot>`), manages one `BridgeTask` per Core generation, forces `enable_update_check = false` at startup (manual check via `check_for_updates`), embeds `BuildInfo::current()` in `DesktopSnapshotResponse.build`, and coordinates `ExitRequested`/`exit_app` via atomic `exit_phase` / `ExitTransition`.
-- **Native Glass & OS UX (`src-tauri/src/appearance.rs`):**
-  - `apply_glass_transparency` dispatches to main thread and clears previous layers before applying `Opaque` (`0`), `RegularGlass` (`1..=69`), `ClearGlass` (`70..=99`), or `FullyTransparent` (`100`).
-  - macOS: `ActivationPolicy::Accessory`, `SlowMicPanel` (`tauri-nspanel` `NonactivatingPanel`), tray-anchored positioning (`tauri-plugin-positioner`), `250 ms` resign-key reopen debounce, and `90%` max glass cap (`MACOS_MAX_GLASS_TRANSPARENCY`).
-  - Windows: frameless floating window with `Acrylic` (`DWMSBT_TRANSIENTWINDOW` / SWCA) and `Mica` fallback.
-- **Tray (`src-tauri/src/tray.rs`):** `slowmic-tray` toggles window visibility on left-click and shows localized `Show {app}` / `Hide UI` / `Start|Stop Server` / `Restart Server` / `Exit {app}` (formatted with `BuildInfo::current().display_name`) on right-click.
+- **Lifecycle Bridge (`src-tauri/src/core_bridge.rs`):** `CoreController` runs in-process on Tauri's Tokio runtime (`tokio::sync::Mutex<CoreSlot>`), manages one `BridgeTask` per Core generation, forwards `network.enable_update_check` to `CoreConfig` alongside manual `check_for_updates`, embeds `BuildInfo::current()` in `DesktopSnapshotResponse.build`, and coordinates `ExitRequested`/`exit_app` via atomic `exit_phase` / `ExitTransition`.
+- **Native Window & OS UX (`src-tauri/src/appearance.rs`):**
+  - Both platforms enforce an opaque `#000000` webview background with `0px` square corners (native glass/vibrancy and `Glass Transparency` preview are removed; `preview_glass_transparency` remains a no-op IPC stub for compatibility).
+  - macOS: `ActivationPolicy::Accessory`, `SlowMicPanel` (`tauri-nspanel` `NonactivatingPanel`, `set_transparent(false)`, `set_corner_radius(0.0)`), tray-anchored positioning (`tauri-plugin-positioner`), and `250 ms` resign-key reopen debounce.
+  - Windows: opaque `#000000` frameless floating window with `DwmSetWindowAttribute` (`DWMWCP_DONOTROUND` + `DWMWA_COLOR_NONE`).
+- **Tray (`src-tauri/src/tray.rs`):** `slowmic-tray` embeds high-res cropped monochrome PNGs (`tray-macos.png` 256×190 template on macOS; `tray-dark.png` / `tray-light.png` 256×256 on Windows, derived from `assets/icons/slowmic_just.svg`) for both editions — macOS uses `icon_as_template(true)`, Windows reads `HKCU\...\Personalize\SystemUsesLightTheme` and refreshes on `WindowEvent::ThemeChanged` — toggles window visibility on left-click, and shows localized `Show {app}` / `Hide UI` / `Start|Stop Server` / `Restart Server` / `Exit {app}` (formatted with `BuildInfo::current().display_name`) on right-click.
 - **IPC Surface (`commands.rs`, `main.rs`):**
-  - **16 Commands:** `start_core`, `stop_core`, `restart_core`, `exit_app`, `request_core_shutdown`, `get_core_snapshot`, `get_recent_logs`, `list_audio_devices`, `get_qr_svg`, `get_config`, `update_config`, `get_i18n_bundle`, `set_vu_active`, `preview_glass_transparency`, `hide_window`, `check_for_updates`.
+  - **16 Commands:** `start_core`, `stop_core`, `restart_core`, `exit_app`, `request_core_shutdown`, `get_core_snapshot`, `get_recent_logs`, `list_audio_devices`, `get_qr_svg`, `get_config`, `update_config`, `get_i18n_bundle`, `set_vu_active`, `preview_glass_transparency` (no-op), `hide_window`, `check_for_updates`.
   - **3 Events:** `slowmic://core-event`, `slowmic://status-changed`, `slowmic://resync`.
-- **Frontend (`desktop-ui/{index.html,style.css,app.js}`):** `420×540` CSP-compliant UI (`Connection` / `Settings` [`Audio → Network → Appearance`] / `Logs` with `200`-entry `MAX_LOG_ENTRIES` viewer), QR SVG (`DOMParser` + `document.importNode`), 20 Hz VU meter (paused via `set_vu_active(false)` when hidden), `applyBuildInfo` toggling `html.edition-lite` (`.slow-only { display: none !important; }`), and `html.platform-macos` layout/opacity adjustments.
+- **Frontend (`desktop-ui/{index.html,style.css,app.js}`):** `420×540` pure `#000000` monotone CSP-compliant UI unified across Windows and macOS (`Connection` / `Settings` [`Audio → Network (incl. startup update-check toggle + manual check) → Appearance (Language)`] / `Logs` with `200`-entry `MAX_LOG_ENTRIES` viewer and clipboard copy), inverted white-on-black QR SVG (`DOMParser` + `document.importNode`), click-expandable 30s buffer canvas graph and loss-elapsed readout, 20 Hz monochrome VU meter with red clip indicator (paused via `set_vu_active(false)` when hidden), and `applyBuildInfo` toggling `html.edition-lite` (`.slow-only { display: none !important; }`).
 
 ---
 

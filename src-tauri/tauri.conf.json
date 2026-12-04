@@ -17,7 +17,8 @@
         "height": 540,
         "resizable": false,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
+        "backgroundColor": "#000000",
         "shadow": true,
         "visible": true
       }
@@ -27,10 +28,17 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["dmg"],
     "icon": [
-      "icons/icon.png",
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
   }
 }

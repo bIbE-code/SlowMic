@@ -1,8 +1,8 @@
 //! Single-process Tauri 2 desktop entry point for SlowMic (Direction B + Phase 3 UX).
 //!
 //! Runs Core on Tauri's Tokio-compatible async runtime inside the same process,
-//! presents a translucent glassmorphic popover (macOS menu bar accessory `NSPanel`)
-//! or frameless floating window (Windows), and ensures full asynchronous Core
+//! presents an opaque pitch-black popover (macOS menu bar accessory `NSPanel`)
+//! or frameless square window (Windows), and ensures full asynchronous Core
 //! shutdown completes before process exit.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -75,11 +75,7 @@ impl ShellEventSink for TauriShellSink {
         }
     }
 
-    fn on_appearance_changed(&self, transparency: u8) {
-        if let Some(window) = self.app.get_webview_window("main") {
-            appearance::apply_glass_transparency(&window, transparency);
-        }
-    }
+    fn on_appearance_changed(&self, _transparency: u8) {}
 }
 
 /// Begin an asynchronous, non-blocking graceful Core shutdown and exit the
@@ -151,18 +147,14 @@ fn main() {
             let last_resign_ms = Arc::new(AtomicU64::new(0));
             let tray =
                 tray::setup_tray(app.handle(), &setup_controller, Arc::clone(&last_resign_ms))?;
+            app.manage(Arc::clone(&tray));
 
             if let Some(main_window) = app.get_webview_window("main") {
-                let initial_transparency = setup_controller
-                    .persisted_config()
-                    .appearance
-                    .glass_transparency;
                 appearance::setup_native_window(
                     app.handle(),
                     &main_window,
                     &setup_controller,
                     last_resign_ms,
-                    initial_transparency,
                 );
             }
 
@@ -181,10 +173,18 @@ fn main() {
             Ok(())
         })
         .on_window_event(move |window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing the desktop window hides it to the tray so streaming continues.
-                api.prevent_close();
-                appearance::hide_popover_window(window.app_handle(), &window_controller);
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Closing the desktop window hides it to the tray so streaming continues.
+                    api.prevent_close();
+                    appearance::hide_popover_window(window.app_handle(), &window_controller);
+                }
+                WindowEvent::ThemeChanged(_) => {
+                    if let Some(tray) = window.app_handle().try_state::<Arc<TrayController>>() {
+                        tray.sync_theme(window.app_handle());
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
